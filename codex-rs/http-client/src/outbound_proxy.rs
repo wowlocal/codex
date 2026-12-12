@@ -1,8 +1,7 @@
 //! Conservative outbound proxy selection for resolver-aware HTTP clients.
 //!
-//! When enabled, platform system discovery is tried first, explicit environment
-//! proxies are the fallback, and the final fallback is a direct connection.
-//! When disabled, callers retain the existing reqwest builder behavior.
+//! Explicit environment proxies take precedence over system discovery. Once a proxy is
+//! selected, transport failures are returned without retrying a direct route.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -100,7 +99,7 @@ impl fmt::Display for RouteFailureClass {
 pub enum OutboundProxyPolicy {
     /// Preserve reqwest's built-in proxy behavior.
     ReqwestDefault,
-    /// Resolve system/PAC/WPAD settings, then environment settings, then direct routing.
+    /// Resolve explicit environment proxies, then system/PAC/WPAD settings.
     RespectSystemProxy,
 }
 
@@ -127,12 +126,14 @@ pub fn macos_system_proxy_configuration(request_url: &str) -> MacosSystemProxyCo
 /// Resolved proxy route for a concrete outbound destination.
 ///
 /// `TransportDefault` preserves the underlying transport behavior only when system-proxy support
-/// is disabled. When system resolution is enabled, environment and direct fallbacks are resolved
+/// is disabled and no explicit environment proxy is set. Otherwise routes are resolved
 /// explicitly so the transport cannot repeat system discovery. Proxy URLs and no-proxy settings
 /// are intentionally redacted from `Debug` output because they may contain credentials or private
 /// hostnames.
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub enum OutboundProxyRoute {
+    /// Proxy discovery failed; opening a direct connection is forbidden.
+    Unavailable,
     /// Preserve the underlying transport's existing proxy behavior.
     TransportDefault,
     /// Connect directly and bypass transport-level proxy discovery.
@@ -144,9 +145,32 @@ pub enum OutboundProxyRoute {
     },
 }
 
+impl OutboundProxyRoute {
+    /// Whether this explicit proxy route exempts the destination via its own NO_PROXY list.
+    /// Does not inspect the environment again or change the selected proxy.
+    pub fn bypasses(&self, request_url: &str) -> bool {
+        let Self::Proxy {
+            no_proxy: Some(no_proxy),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let Some(origin) = RequestOrigin::parse(&proxy_resolution_url(request_url)) else {
+            return false;
+        };
+        match codex_required_proxy::current() {
+            // One matcher selects direct destinations for every transport.
+            Some(required) => required.bypasses_host(&origin.host),
+            None => no_proxy_matches_origin(no_proxy, &origin),
+        }
+    }
+}
+
 impl fmt::Debug for OutboundProxyRoute {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unavailable => f.write_str("Unavailable"),
             Self::TransportDefault => f.write_str("TransportDefault"),
             Self::Direct => f.write_str("Direct"),
             Self::Proxy { .. } => f
@@ -274,10 +298,8 @@ impl HttpClientFactory {
     /// Resolves the proxy route for a concrete destination.
     ///
     /// WebSocket schemes are resolved through their HTTP equivalents so platform PAC and system
-    /// proxy APIs apply the same policy to `ws`/`wss` and `http`/`https` destinations. When system
-    /// resolution is unavailable, explicit environment settings are resolved before falling back
-    /// to a direct route. Ordered PAC candidates are collapsed to one route on Windows and macOS;
-    /// later proxy or `DIRECT` candidates are not retried after a connection failure.
+    /// proxy APIs apply the same policy to `ws`/`wss` and `http`/`https` destinations. Explicit
+    /// environment settings take precedence; failed system resolution cannot select a direct route.
     pub fn resolve_proxy_route(&self, request_url: &str) -> OutboundProxyRoute {
         resolve_proxy_route(
             &ProcessEnv,
@@ -292,6 +314,11 @@ impl HttpClientFactory {
         &self,
         request_url: String,
     ) -> io::Result<OutboundProxyRoute> {
+        let env_route =
+            resolve_env_proxy_route(&ProcessEnv, EnvProxyKind::from_request_url(&request_url));
+        if matches!(env_route, OutboundProxyRoute::Proxy { .. }) {
+            return Ok(env_route);
+        }
         if matches!(
             self.outbound_proxy_policy,
             OutboundProxyPolicy::ReqwestDefault
@@ -324,6 +351,25 @@ impl HttpClientFactory {
         }
     }
 
+    /// Resolves a WebSocket destination with explicit environment proxy routing.
+    ///
+    /// Resolving once prevents transport-level discovery from replacing the selected proxy.
+    /// Scheme-less URLs are normalized for the connector, which also supports TLS-to-proxy.
+    pub async fn resolve_websocket_proxy_route_async(
+        &self,
+        request_url: String,
+    ) -> io::Result<OutboundProxyRoute> {
+        match self.outbound_proxy_policy {
+            OutboundProxyPolicy::ReqwestDefault => Ok(
+                resolve_transport_default_websocket_proxy_route(&ProcessEnv, &request_url),
+            ),
+            OutboundProxyPolicy::RespectSystemProxy => self
+                .resolve_proxy_route_async(request_url)
+                .await
+                .map(normalize_websocket_proxy_route),
+        }
+    }
+
     fn cached_proxy_route(&self, request_url: &str) -> Option<OutboundProxyRoute> {
         let env_proxy_kind = EnvProxyKind::from_request_url(request_url);
         let request_url = proxy_resolution_url(request_url);
@@ -341,6 +387,10 @@ fn resolve_proxy_route(
     outbound_proxy_policy: OutboundProxyPolicy,
     resolve_system_proxy: impl FnOnce(&str, &RequestOrigin) -> SystemProxyDecision,
 ) -> OutboundProxyRoute {
+    let env_route = resolve_env_proxy_route(env, EnvProxyKind::from_request_url(request_url));
+    if matches!(env_route, OutboundProxyRoute::Proxy { .. }) {
+        return env_route;
+    }
     if matches!(outbound_proxy_policy, OutboundProxyPolicy::ReqwestDefault) {
         return OutboundProxyRoute::TransportDefault;
     }
@@ -363,13 +413,17 @@ fn route_from_system_decision(
     env_proxy_kind: EnvProxyKind,
     decision: SystemProxyDecision,
 ) -> OutboundProxyRoute {
+    let env_route = resolve_env_proxy_route(env, env_proxy_kind);
+    if matches!(env_route, OutboundProxyRoute::Proxy { .. }) {
+        return env_route;
+    }
     match decision {
         SystemProxyDecision::Direct => OutboundProxyRoute::Direct,
         SystemProxyDecision::Proxy { url } => OutboundProxyRoute::Proxy {
             url,
             no_proxy: None,
         },
-        SystemProxyDecision::Unavailable { .. } => resolve_env_proxy_route(env, env_proxy_kind),
+        SystemProxyDecision::Unavailable { .. } => OutboundProxyRoute::Unavailable,
     }
 }
 
@@ -377,18 +431,7 @@ fn resolve_env_proxy_route(
     env: &dyn EnvSource,
     env_proxy_kind: EnvProxyKind,
 ) -> OutboundProxyRoute {
-    let proxy_url = match env_proxy_kind {
-        EnvProxyKind::Https => {
-            proxy_env_value(env, "HTTPS_PROXY").or_else(|| proxy_env_value(env, "ALL_PROXY"))
-        }
-        EnvProxyKind::SecureWebSocket => proxy_env_value(env, "HTTPS_PROXY")
-            .or_else(|| proxy_env_value(env, "HTTP_PROXY"))
-            .or_else(|| proxy_env_value(env, "ALL_PROXY")),
-        EnvProxyKind::Http => {
-            proxy_env_value(env, "HTTP_PROXY").or_else(|| proxy_env_value(env, "ALL_PROXY"))
-        }
-        EnvProxyKind::Other => proxy_env_value(env, "ALL_PROXY"),
-    };
+    let proxy_url = env_proxy_url(env, env_proxy_kind);
     match proxy_url {
         Some(url) => OutboundProxyRoute::Proxy {
             url,
@@ -396,6 +439,58 @@ fn resolve_env_proxy_route(
         },
         None => OutboundProxyRoute::Direct,
     }
+}
+
+fn env_proxy_url(env: &dyn EnvSource, env_proxy_kind: EnvProxyKind) -> Option<String> {
+    match env_proxy_kind {
+        EnvProxyKind::Https => proxy_env_value(env, "HTTPS_PROXY")
+            .or_else(|| proxy_env_value(env, "ALL_PROXY"))
+            .or_else(|| proxy_env_value(env, "HTTP_PROXY")),
+        EnvProxyKind::SecureWebSocket => proxy_env_value(env, "HTTPS_PROXY")
+            .or_else(|| proxy_env_value(env, "HTTP_PROXY"))
+            .or_else(|| proxy_env_value(env, "ALL_PROXY")),
+        EnvProxyKind::Http => proxy_env_value(env, "HTTP_PROXY")
+            .or_else(|| proxy_env_value(env, "ALL_PROXY"))
+            .or_else(|| proxy_env_value(env, "HTTPS_PROXY")),
+        EnvProxyKind::Other => proxy_env_value(env, "ALL_PROXY"),
+    }
+}
+
+fn resolve_transport_default_websocket_proxy_route(
+    env: &dyn EnvSource,
+    request_url: &str,
+) -> OutboundProxyRoute {
+    let env_proxy_kind = EnvProxyKind::from_request_url(request_url);
+    let Some(proxy_url) = env_proxy_url(env, env_proxy_kind) else {
+        return OutboundProxyRoute::TransportDefault;
+    };
+    let proxy_url = proxy_url.trim();
+    let url = match proxy_url_scheme(proxy_url).as_deref() {
+        Some("https") => proxy_url.to_string(),
+        None => format!("http://{proxy_url}"),
+        Some(_) => proxy_url.to_string(),
+    };
+    OutboundProxyRoute::Proxy {
+        url,
+        no_proxy: proxy_env_value(env, "NO_PROXY"),
+    }
+}
+
+fn normalize_websocket_proxy_route(route: OutboundProxyRoute) -> OutboundProxyRoute {
+    match route {
+        OutboundProxyRoute::Proxy { url, no_proxy } if proxy_url_scheme(&url).is_none() => {
+            OutboundProxyRoute::Proxy {
+                url: format!("http://{}", url.trim()),
+                no_proxy,
+            }
+        }
+        route => route,
+    }
+}
+
+fn proxy_url_scheme(value: &str) -> Option<String> {
+    let (scheme, _) = value.trim().split_once("://")?;
+    Some(scheme.to_ascii_lowercase())
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +529,8 @@ fn proxy_resolution_url(request_url: &str) -> Cow<'_, str> {
 /// Error while building a resolver-aware reqwest client.
 #[derive(Debug, Error)]
 pub enum BuildRouteAwareHttpClientError {
+    #[error("Outbound proxy discovery failed for {route_class}; direct fallback is disabled")]
+    ProxyUnavailable { route_class: ClientRouteClass },
     #[error(transparent)]
     CustomCa(#[from] BuildCustomCaTransportError),
 
@@ -449,12 +546,18 @@ impl From<BuildRouteAwareHttpClientError> for io::Error {
         match error {
             BuildRouteAwareHttpClientError::CustomCa(error) => error.into(),
             BuildRouteAwareHttpClientError::InvalidProxyConfig { .. }
-            | BuildRouteAwareHttpClientError::ExplicitTls(_) => io::Error::other(error),
+            | BuildRouteAwareHttpClientError::ExplicitTls(_)
+            | BuildRouteAwareHttpClientError::ProxyUnavailable { .. } => io::Error::other(error),
         }
     }
 }
 
-/// Builds a reqwest client with the resolved route and shared CA handling.
+/// Builds a reqwest client with conservative route selection and shared CA handling.
+///
+/// Explicit environment proxies take precedence over platform resolution. Discovery failures and
+/// errors after a route is selected are returned without trying a direct route. PAC candidates are
+/// currently collapsed to one route on both Windows and macOS; later proxy or `DIRECT` candidates
+/// are not retried after a connection failure.
 pub(crate) fn build_reqwest_client_for_route(
     builder: reqwest::ClientBuilder,
     route_class: ClientRouteClass,
@@ -487,7 +590,14 @@ pub(crate) fn configure_builder_for_resolved_route(
     route_class: ClientRouteClass,
     route: &OutboundProxyRoute,
 ) -> Result<reqwest::ClientBuilder, BuildRouteAwareHttpClientError> {
+    // The fork's required route takes precedence over platform discovery and caller overrides.
+    if codex_required_proxy::is_active() {
+        return Ok(configure_required_reqwest_proxy(builder));
+    }
     match route {
+        OutboundProxyRoute::Unavailable => {
+            Err(BuildRouteAwareHttpClientError::ProxyUnavailable { route_class })
+        }
         OutboundProxyRoute::TransportDefault => Ok(builder),
         OutboundProxyRoute::Direct => Ok(builder.no_proxy()),
         OutboundProxyRoute::Proxy { url, no_proxy } => {
@@ -495,6 +605,47 @@ pub(crate) fn configure_builder_for_resolved_route(
             configure_concrete_proxy(builder, route_class, url, no_proxy)
         }
     }
+}
+
+/// Every proxied destination fails when no required proxy can be selected.
+const REFUSE_ALL_PROXY_URL: &str = "http://127.0.0.1:0";
+
+pub(crate) fn configure_required_reqwest_proxy(
+    builder: reqwest::ClientBuilder,
+) -> reqwest::ClientBuilder {
+    builder
+        .no_proxy()
+        .proxy(required_reqwest_proxy())
+        // Hyper pools by destination, independently of the route. Open a fresh connection so
+        // the matcher runs after changes to the direct list, including on redirect hops.
+        .pool_max_idle_per_host(0)
+}
+
+/// Apply the fork's required proxy and reload semantics to a blocking HTTP client.
+pub fn configure_required_blocking_reqwest_proxy(
+    builder: reqwest::blocking::ClientBuilder,
+) -> reqwest::blocking::ClientBuilder {
+    builder
+        .no_proxy()
+        .proxy(required_reqwest_proxy())
+        .pool_max_idle_per_host(0)
+}
+
+fn required_reqwest_proxy() -> reqwest::Proxy {
+    reqwest::Proxy::custom(|destination| {
+        if codex_required_proxy::current()
+            .is_some_and(|required| required.proxy_for(destination).is_none())
+        {
+            // An explicitly direct endpoint can use plaintext HTTP/2 (e.g. local gRPC).
+            return None;
+        }
+        // Keep the upstream credentials out of reqwest. The gateway applies them on its own
+        // upstream socket. Without a gateway, fail closed for destinations that need one.
+        Some(codex_required_proxy::command_proxy_address().map_or_else(
+            || REFUSE_ALL_PROXY_URL.to_string(),
+            |address| format!("http://{address}"),
+        ))
+    })
 }
 
 fn configure_concrete_proxy(
@@ -593,9 +744,8 @@ fn resolve_platform_system_proxy(
     _request_url: &str,
     _origin: &RequestOrigin,
 ) -> SystemProxyDecision {
-    SystemProxyDecision::Unavailable {
-        failure: RouteFailureClass::ProxyResolutionUnavailable,
-    }
+    // This platform has no system discovery; explicit environment routes were handled first.
+    SystemProxyDecision::Direct
 }
 
 #[derive(Debug, Clone)]
@@ -688,7 +838,6 @@ fn system_proxy_cache_key(request_url: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-#[cfg(any(test, target_os = "windows"))]
 fn no_proxy_matches_origin(no_proxy: &str, origin: &RequestOrigin) -> bool {
     no_proxy
         .split(',')
@@ -697,7 +846,6 @@ fn no_proxy_matches_origin(no_proxy: &str, origin: &RequestOrigin) -> bool {
         .any(|entry| no_proxy_entry_matches_origin(entry, origin))
 }
 
-#[cfg(any(test, target_os = "windows"))]
 fn no_proxy_entry_matches_origin(entry: &str, origin: &RequestOrigin) -> bool {
     if entry == "*" {
         return true;
@@ -738,7 +886,6 @@ fn no_proxy_entry_matches_origin(entry: &str, origin: &RequestOrigin) -> bool {
     origin.host == entry
 }
 
-#[cfg(any(test, target_os = "windows"))]
 fn wildcard_host_match(pattern: &str, host: &str) -> bool {
     let mut remaining = host;
     let mut first = true;
@@ -774,18 +921,33 @@ enum ParsedProxyListDecision {
 #[cfg(any(test, target_os = "windows"))]
 fn parse_proxy_list(input: &str, target_scheme: &str) -> ParsedProxyListDecision {
     let mut saw_unsupported = false;
+    let mut saw_unavailable = false;
 
     {
         let mut process_token = |token: &str| {
+            // A route for another scheme is not a failed candidate for this destination.
+            if token
+                .split_once('=')
+                .is_some_and(|(key, _)| !key.trim().eq_ignore_ascii_case(target_scheme))
+            {
+                return None;
+            }
             let decision = parse_proxy_token(token, target_scheme);
             match decision {
-                ParsedProxyListDecision::Direct => Some(ParsedProxyListDecision::Direct),
+                ParsedProxyListDecision::Direct => Some(if saw_unsupported || saw_unavailable {
+                    ParsedProxyListDecision::Unavailable
+                } else {
+                    ParsedProxyListDecision::Direct
+                }),
                 ParsedProxyListDecision::Proxy(url) => Some(ParsedProxyListDecision::Proxy(url)),
                 ParsedProxyListDecision::UnsupportedScheme => {
                     saw_unsupported = true;
                     None
                 }
-                ParsedProxyListDecision::Unavailable => None,
+                ParsedProxyListDecision::Unavailable => {
+                    saw_unavailable = true;
+                    None
+                }
             }
         };
 
@@ -882,6 +1044,17 @@ struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
     fn var(&self, key: &str) -> Option<String> {
+        // The required proxy replaces environment proxy settings, so inherited or
+        // agent-provided variables can neither redirect nor exempt Codex traffic.
+        if let Some(required) = codex_required_proxy::current() {
+            match key.to_ascii_uppercase().as_str() {
+                "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" => {
+                    return Some(required.url().to_string());
+                }
+                "NO_PROXY" => return Some(required.no_proxy().to_string()),
+                _ => {}
+            }
+        }
         std::env::var(key).ok()
     }
 }

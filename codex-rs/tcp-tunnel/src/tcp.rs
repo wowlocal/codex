@@ -27,6 +27,22 @@ pub(super) type Stream = tokio_rustls::client::TlsStream<Box<dyn GatewayIo>>;
 
 pub(super) fn system_proxy(target: &ProxyTarget) -> Result<Option<(http::Uri, Intercept)>> {
     let uri = gateway_uri(target)?;
+    // The required proxy replaces environment and system discovery. Only `[proxy] direct`
+    // destinations connect directly; every other gateway uses CONNECT through it, which
+    // also keeps the QUIC race disabled for that gateway.
+    if let Some(required) = codex_required_proxy::current() {
+        if required.bypasses_host(&target.host) {
+            return Ok(None);
+        }
+        let proxy = Matcher::builder()
+            .all(required.url().to_string())
+            .build()
+            .intercept(&uri)
+            .ok_or_else(|| {
+                anyhow!("the required upstream proxy cannot route this tunnel; refusing a direct connection")
+            })?;
+        return Ok(Some((uri, proxy)));
+    }
     Ok(Matcher::from_system()
         .intercept(&uri)
         .map(|proxy| (uri, proxy)))
@@ -116,7 +132,13 @@ async fn connect_through_proxy(
         matches!(proxy.uri().scheme_str(), Some("http" | "https")),
         "unsupported HTTPS proxy scheme"
     );
-    let mut proxy_tls = (*tls).clone();
+    // The required proxy is Codex's own hop, so it trusts the same custom CAs as Codex's
+    // HTTP clients. The gateway handshake below still uses the tunnel's verifier.
+    let mut proxy_tls = if codex_required_proxy::is_active() {
+        (*codex_http_client::build_rustls_client_config_with_custom_ca()?).clone()
+    } else {
+        (*tls).clone()
+    };
     proxy_tls.alpn_protocols.clear();
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(proxy_tls)

@@ -78,7 +78,11 @@ pub(super) async fn reconnect(
         let attempt = async {
             tokio::time::sleep(Duration::from_secs(delay)).await;
             stage = "connecting to the server";
-            let client = crate::app_server_connection::connect(&target).await?;
+            let client = crate::app_server_connection::connect(
+                &target,
+                crate::mcp_apps_client_extensions(&config),
+            )
+            .await?;
             let mut session = AppServerSession::new(backend_id, client, mode)
                 .with_local_codex_home(&config.codex_home)
                 .with_remote_cwd_override(remote_cwd.clone())
@@ -306,6 +310,7 @@ impl App {
             if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
                 pane.opening = None;
             }
+            self.mcp_apps_browser = None;
             self.reconnect.offline = true;
             self.chat_widget.config_panel_reasoning_summary = None;
             self.chat_widget.refresh_config_panel(/*notice*/ None);
@@ -451,6 +456,9 @@ impl App {
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.app_event_tx = self.app_event_tx.new_scope(tx.clone());
+        // Parked MCP Apps browsers send on the channel this replaces. Drop them so a
+        // switch back starts a bridge that can still reach the app.
+        self.parked_mcp_apps_browsers.clear();
         self.pending_thread_switch_resets = 0;
         self.retain_views_for_reset(/*keep_subscribed_views*/ false);
         let selected = self.thread_views.current_key();
@@ -569,6 +577,16 @@ impl App {
         }
         self.chat_widget.windows_sandbox_host = WindowsSandboxHost::Unknown;
         self.chat_widget.requires_openai_auth = bootstrap.requires_openai_auth;
+        if self.config.features.enabled(Feature::EnableMcpApps) {
+            self.mcp_apps_browser = Some(
+                McpAppsBrowser::start(
+                    app_server.backend_id(),
+                    app_server.request_handle(),
+                    self.app_event_tx.clone(),
+                )
+                .await?,
+            );
+        }
         let managed_daemon = self
             .chat_widget
             .remote_connection

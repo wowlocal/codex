@@ -34,6 +34,11 @@ impl App {
         let Some(key) = self.inactive_view_key_from_store(thread_id, Some(store)) else {
             return;
         };
+        // Background views are not replayed on return, so register MCP App results now.
+        // The browser bridge belongs to the displayed backend only.
+        let mcp_app_link = (Some(key.backend_id) == self.app_server_backend_id)
+            .then(|| self.mcp_app_link_for_thread_event(&event))
+            .flatten();
         let Some(view) = self.thread_views.get_mut(key) else {
             return;
         };
@@ -41,6 +46,11 @@ impl App {
             ThreadBufferedEvent::Notification(notification) => {
                 self.cache_collab_receiver_threads_for_notification(&notification);
                 self.handle_background_notification(key, *notification);
+                if let Some(link) = mcp_app_link
+                    && let Some(view) = self.thread_views.get_mut(key)
+                {
+                    view.chat_widget.add_to_history(link.history_cell());
+                }
             }
             ThreadBufferedEvent::InterruptFailure(failure) => {
                 failure.display(&mut view.chat_widget, /*replay*/ None);

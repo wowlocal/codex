@@ -573,6 +573,14 @@ pub(crate) enum AppEvent {
         op: AppCommand,
     },
 
+    /// Submit a user message initiated by an MCP App companion-browser view.
+    McpAppMessage {
+        backend_id: crate::backend_id::BackendId,
+        thread_id: ThreadId,
+        text: String,
+        response_tx: tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
+    },
+
     /// Confirm retrying a safety-buffered turn with the server-selected model.
     ConfirmSafetyBufferedRetry {
         thread_id: ThreadId,

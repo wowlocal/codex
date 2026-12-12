@@ -16,6 +16,7 @@ workspace = true
 arc-swap = { workspace = true }
 bytes = { workspace = true }
 codex-http-client = { workspace = true }
+codex-required-proxy = { workspace = true }
 opentelemetry-http = "0.31.0"
 chrono = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
@@ -66,6 +67,7 @@ tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+codex-command-proxy = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = [
     "experimental_metrics_custom_reader",
     "testing",

@@ -97,6 +97,12 @@ fn pack_npm_package(
         command.arg("--registry").arg(registry);
     }
     command.arg("--").arg(package_spec);
+    // npm reads proxy settings from the environment ahead of `.npmrc`; without the
+    // command gateway it would download straight from the registry.
+    command.envs(
+        codex_required_proxy::command_proxy_env_checked(/*thread_id*/ None)
+            .map_err(|err| err.to_string())?,
+    );
 
     let output = command
         .output()

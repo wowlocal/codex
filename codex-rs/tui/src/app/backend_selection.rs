@@ -655,6 +655,30 @@ impl App {
         self.rate_limit_refresh_state.invalidate_recovery();
         self.account_email_request_id = None;
         self.file_search.on_user_query(String::new());
+        // Each backend keeps its own browser bridge; park the outgoing one for a return switch.
+        if let Some(browser) = self.mcp_apps_browser.take() {
+            self.parked_mcp_apps_browsers.insert(outgoing, browser);
+        }
+        self.mcp_apps_browser = self
+            .parked_mcp_apps_browsers
+            .remove(&destination.backend_id());
+        if self.mcp_apps_browser.is_none()
+            && settings.config.features.enabled(Feature::EnableMcpApps)
+            && destination.thread_params_mode() != crate::ThreadParamsMode::Cloud
+        {
+            match McpAppsBrowser::start(
+                destination.backend_id(),
+                destination.request_handle(),
+                self.app_event_tx.clone(),
+            )
+            .await
+            {
+                Ok(browser) => self.mcp_apps_browser = Some(browser),
+                Err(error) => {
+                    tracing::warn!(%error, "MCP Apps browser unavailable after backend switch")
+                }
+            }
+        }
         let Some((bootstrap, cwd)) = bootstrap else {
             return;
         };

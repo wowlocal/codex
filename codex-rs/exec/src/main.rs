@@ -51,6 +51,7 @@ fn parse_cli(args: impl IntoIterator<Item = impl Into<OsString>>) -> anyhow::Res
 fn main() -> anyhow::Result<()> {
     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
         let inner = parse_cli(std::env::args_os())?;
+        codex_required_proxy::require_local_helper_proxy()?;
         run_main(inner, arg0_paths).await?;
         Ok(())
     })

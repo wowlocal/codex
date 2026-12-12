@@ -550,6 +550,8 @@ fn build_logger(
         } => {
             debug!("Using OTLP Grpc exporter: {endpoint}");
 
+            crate::otlp::ensure_grpc_proxy_compatible()?;
+
             let header_map = crate::otlp::build_header_map(&headers);
 
             let base_tls_config = ClientTlsConfig::new()
@@ -632,6 +634,8 @@ fn build_tracer_provider<E: ExporterScope>(
         } => {
             debug!("Using OTLP Grpc exporter for traces: {endpoint}");
 
+            crate::otlp::ensure_grpc_proxy_compatible()?;
+
             let header_map = crate::otlp::build_header_map(&headers);
 
             let base_tls_config = ClientTlsConfig::new()
@@ -673,24 +677,26 @@ fn build_tracer_provider<E: ExporterScope>(
                 .with_headers(headers);
             let use_tokio_processor =
                 E::CONFIGURE_HTTP_CLIENT && crate::otlp::current_tokio_runtime_is_multi_thread();
-            let (exporter_builder, unsupported_sdk_policy) = if E::CONFIGURE_HTTP_CLIENT {
-                let transport = if use_tokio_processor {
-                    HttpExporterTransport::Async
+            // The SDK's default client only discovers environment proxies, never the required one.
+            let (exporter_builder, unsupported_sdk_policy) =
+                if E::CONFIGURE_HTTP_CLIENT || codex_required_proxy::is_active() {
+                    let transport = if use_tokio_processor {
+                        HttpExporterTransport::Async
+                    } else {
+                        HttpExporterTransport::PreferBlocking
+                    };
+                    crate::otlp::configure_http_exporter(
+                        exporter_builder,
+                        factory,
+                        tls.as_ref(),
+                        OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
+                        headers_helper,
+                        auth,
+                        transport,
+                    )?
                 } else {
-                    HttpExporterTransport::PreferBlocking
+                    (exporter_builder, Some(factory.network_policy().clone()))
                 };
-                crate::otlp::configure_http_exporter(
-                    exporter_builder,
-                    factory,
-                    tls.as_ref(),
-                    OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
-                    headers_helper,
-                    auth,
-                    transport,
-                )?
-            } else {
-                (exporter_builder, Some(factory.network_policy().clone()))
-            };
             let exporter = PolicyExporter {
                 exporter: exporter_builder.build()?,
                 unsupported_sdk_policy,

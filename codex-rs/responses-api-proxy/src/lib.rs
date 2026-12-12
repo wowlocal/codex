@@ -162,10 +162,7 @@ pub fn run_main(args: Args) -> Result<()> {
     let server = Server::from_listener(listener, None)
         .map_err(|err| anyhow!("creating HTTP server: {err}"))?;
     let client = Arc::new(
-        Client::builder()
-            .redirect(auth.redirect_policy())
-            // Disable reqwest's 30s default so long-lived response streams keep flowing.
-            .timeout(None::<Duration>)
+        upstream_client_builder(&auth)?
             .build()
             .context("building reqwest client")?,
     );
@@ -197,6 +194,25 @@ pub fn run_main(args: Args) -> Result<()> {
     }
 
     Err(anyhow!("server stopped unexpectedly"))
+}
+
+fn upstream_client_builder(
+    auth: &Auth,
+) -> Result<reqwest::blocking::ClientBuilder, codex_http_client::BuildCustomCaTransportError> {
+    let builder = Client::builder()
+        .redirect(auth.redirect_policy())
+        // Long-lived response streams must not inherit reqwest's 30s default.
+        .timeout(None::<Duration>);
+    if codex_required_proxy::is_active() {
+        let config = codex_http_client::build_rustls_client_config_with_custom_ca()?;
+        Ok(
+            codex_http_client::configure_required_blocking_reqwest_proxy(
+                builder.use_preconfigured_tls(config.as_ref().clone()),
+            ),
+        )
+    } else {
+        Ok(builder)
+    }
 }
 
 fn bind_listener(port: Option<u16>) -> Result<(TcpListener, SocketAddr)> {
@@ -257,13 +273,15 @@ fn forward_request(
             .ok()
     });
 
-    // Build headers for upstream, forwarding everything from the incoming
-    // request except Authorization (we replace it below).
+    // Rebuild Authorization and Host for the upstream, and discard proxy-hop headers.
     let mut headers = HeaderMap::new();
     for header in req.headers() {
         let name_ascii = header.field.as_str();
         let lower = name_ascii.to_ascii_lowercase();
-        if lower.as_str() == "authorization" || lower.as_str() == "host" {
+        if matches!(
+            lower.as_str(),
+            "authorization" | "host" | "proxy-authorization" | "proxy-connection"
+        ) {
             continue;
         }
 
@@ -346,3 +364,7 @@ fn forward_request(
     let _ = req.respond(response);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "required_proxy_tests.rs"]
+mod required_proxy_tests;

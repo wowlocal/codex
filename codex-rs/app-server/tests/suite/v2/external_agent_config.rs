@@ -1326,6 +1326,9 @@ async fn external_agent_config_import_reports_failed_sync_import_in_completion()
         r#"{"env":{"FOO":"bar"}}"#,
     )?;
     std::fs::write(codex_home.path().join("config.toml"), "invalid = [")?;
+    // Fork: malformed startup TOML stops startup, so read startup settings elsewhere.
+    let fork_config = codex_home.path().join("fork-startup.toml");
+    std::fs::write(&fork_config, "")?;
     let home_dir = codex_home.path().display().to_string();
     let analytics_capture_file = codex_home.path().join("analytics-events.jsonl");
     let analytics_capture_file = analytics_capture_file.display().to_string();
@@ -1338,6 +1341,7 @@ async fn external_agent_config_import_reports_failed_sync_import_in_completion()
                 "CODEX_ANALYTICS_EVENTS_CAPTURE_FILE",
                 Some(analytics_capture_file.as_str()),
             ),
+            ("CODEX_FORK_CONFIG", fork_config.to_str()),
         ])
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
         .await?;

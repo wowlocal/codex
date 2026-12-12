@@ -114,6 +114,11 @@ async fn run_provider_auth_command(
     command
         .args(config.args.iter().map(Deref::deref))
         .envs(env)
+        // After the configured environment, so it cannot route around the command gateway.
+        .envs(
+            codex_required_proxy::command_proxy_env_checked(/*thread_id*/ None)
+                .map_err(io::Error::other)?,
+        )
         .current_dir(config.cwd.as_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

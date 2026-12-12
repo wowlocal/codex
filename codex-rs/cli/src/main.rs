@@ -3,6 +3,8 @@ use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::Shell;
 use clap_complete::generate;
+use codex_app_server::startup_env;
+use codex_app_server::startup_proxy;
 use codex_app_server_daemon::BootstrapOptions as AppServerBootstrapOptions;
 use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
@@ -69,6 +71,9 @@ mod mcp_login;
 mod migrate_nfs_db;
 mod migrate_rollouts;
 mod plugin_cmd;
+mod proxy_cmd;
+mod proxy_route_cmd;
+mod proxy_skill;
 mod queue_cmd;
 mod remote_control_cmd;
 #[cfg(target_os = "windows")]
@@ -164,6 +169,9 @@ enum Subcommand {
 
     /// Remove stored authentication credentials.
     Logout(LogoutCommand),
+
+    /// Manage the required upstream proxy stored in the system credential store.
+    Proxy(proxy_cmd::ProxyCommand),
 
     /// Manage external MCP servers for Codex.
     Mcp(McpCli),
@@ -791,12 +799,19 @@ fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
+    let proxy_env = codex_required_proxy::command_proxy_env_checked(None)?;
+    #[cfg(windows)]
+    anyhow::ensure!(
+        !codex_required_proxy::is_active() || action != UpdateAction::StandaloneWindows,
+        "The Windows standalone installer cannot enforce the required proxy; update using a proxy-aware package manager"
+    );
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
             .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;
         println!("Updating the local background server...");
         let status = std::process::Command::new(executable)
             .args(source.command_args())
+            .envs(proxy_env.iter().cloned())
             .env(codex_app_server_daemon::telemetry::HANDOFF_ENV, "1")
             .status()?;
         anyhow::ensure!(
@@ -831,6 +846,7 @@ fn run_update_action(
             // absolute path through the system command processor.
             std::process::Command::new(command_path)
                 .args(args)
+                .envs(proxy_env.iter().cloned())
                 .current_dir(update_cwd.path())
                 .status()?
         }
@@ -844,6 +860,7 @@ fn run_update_action(
                 .collect();
             std::process::Command::new(&command_path)
                 .args(&normalized_args)
+                .envs(proxy_env.iter().cloned())
                 // Package managers search parent directories for project config and hooks.
                 .current_dir("/")
                 .status()?
@@ -1031,6 +1048,8 @@ fn stage_str(stage: Stage) -> &'static str {
 }
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: no runtime or application threads exist before startup initialization.
+    let startup_proxy = unsafe { startup_env::apply()? };
     codex_build_info::initialize!();
     // arg0_dispatch strips the credential before any helpers or threads start.
     let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();
@@ -1048,7 +1067,12 @@ fn main() -> anyhow::Result<()> {
                 .await;
         }
         // Finish polling the large subcommand dispatcher before polling interactive TUI events.
-        let dispatch = dispatch_cli(arg0_paths, remote_control_disabled, resume_token);
+        let dispatch = dispatch_cli(
+            arg0_paths,
+            remote_control_disabled,
+            resume_token,
+            startup_proxy,
+        );
         if let Some(tui) = Box::pin(dispatch).await? {
             tui.await?;
         }
@@ -1072,6 +1096,7 @@ async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
     resume_token: Option<String>,
+    startup_proxy: startup_env::StartupProxyConfig,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
     let mut cli = config_override_args::try_parse_from(std::env::args_os())
         .unwrap_or_else(|error| error.exit());
@@ -1103,6 +1128,18 @@ async fn dispatch_cli(
         mut interactive,
         subcommand,
     } = cli;
+    // Fork kill switch: no network client may start before the required proxy is installed.
+    // `app-server proxy` only relays stdio to a local Unix socket.
+    if !matches!(
+        &subcommand,
+        Some(Subcommand::Proxy(_) | Subcommand::Completion(_))
+    ) && !matches!(
+        &subcommand,
+        Some(Subcommand::AppServer(app_server))
+            if matches!(app_server.subcommand, Some(AppServerSubcommand::Proxy(_)))
+    ) {
+        startup_proxy::install(&startup_proxy)?;
+    }
     // Retain the launch target through TUI exit, even if a launcher changes selection.
     let daemon_cli_executable = arg0_paths
         .codex_self_exe
@@ -1808,6 +1845,14 @@ async fn dispatch_cli(
             )?;
             print_completion(completion_cli);
         }
+        Some(Subcommand::Proxy(proxy_cli)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "proxy",
+            )?;
+            proxy_cmd::run(proxy_cli, &startup_proxy)?;
+        }
         Some(Subcommand::Update) => {
             reject_remote_mode_for_subcommand(
                 root_remote.as_deref(),
@@ -2446,6 +2491,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Login(_)) => Some("login"),
         Some(Subcommand::GitCredential(_)) => Some("git-credential"),
         Some(Subcommand::Logout(_)) => Some("logout"),
+        Some(Subcommand::Proxy(_)) => Some("proxy"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),

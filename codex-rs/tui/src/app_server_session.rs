@@ -64,6 +64,7 @@ use codex_app_server_client::AppServerPath;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::Account;
+use codex_app_server_protocol::AdditionalContextEntry;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::AuthMode;
 use codex_app_server_protocol::ClientRequest;
@@ -185,6 +186,7 @@ pub(crate) use launch_overrides::LaunchOverrides;
 pub(crate) use launch_overrides::launch_value;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -2100,31 +2102,41 @@ impl AppServerSession {
         &mut self,
         params: ThreadSettingsUpdateParams,
     ) -> Result<bool> {
-        if !self.thread_settings_update_supported {
-            return Ok(false);
+        let result = self.start_thread_settings_update(params).await;
+        if matches!(result, Ok(false)) {
+            self.thread_settings_update_supported = false;
         }
-        let request_id = self.next_request_id();
-        match self
-            .request_handle
-            .request_typed::<ThreadSettingsUpdateResponse>(ClientRequest::ThreadSettingsUpdate {
-                request_id,
-                params,
-            })
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(TypedRequestError::Server { source, .. })
-                if is_method_unsupported(&source, THREAD_SETTINGS_UPDATE_METHOD) =>
+        result
+    }
+
+    /// Reserves the request ID before the TUI polls the response alongside its other events.
+    pub(crate) fn start_thread_settings_update(
+        &mut self,
+        params: ThreadSettingsUpdateParams,
+    ) -> impl Future<Output = Result<bool>> + use<> {
+        let request = self
+            .thread_settings_update_supported
+            .then(|| (self.request_handle(), self.next_request_id()));
+        async move {
+            let Some((handle, request_id)) = request else {
+                return Ok(false);
+            };
+            match handle
+                .request_typed::<ThreadSettingsUpdateResponse>(
+                    ClientRequest::ThreadSettingsUpdate { request_id, params },
+                )
+                .await
             {
-                // Older remote app servers can reject this experimental method as
-                // method-not-found, experimental-capability-gated, or an unknown
-                // request variant. Treat those as a session-level capability
-                // downgrade so local TUI setting changes stay best-effort instead
-                // of showing an error every time the user changes model, effort, or mode.
-                self.thread_settings_update_supported = false;
-                Ok(false)
+                Ok(_) => Ok(true),
+                // Older remote servers can reject this experimental method. The caller can
+                // cache that capability result for the session that issued the request.
+                Err(TypedRequestError::Server { source, .. })
+                    if is_method_unsupported(&source, THREAD_SETTINGS_UPDATE_METHOD) =>
+                {
+                    Ok(false)
+                }
+                Err(err) => Err(err).wrap_err("thread/settings/update failed in TUI"),
             }
-            Err(err) => Err(err).wrap_err("thread/settings/update failed in TUI"),
         }
     }
 
@@ -2183,6 +2195,7 @@ impl AppServerSession {
         output_schema: Option<serde_json::Value>,
         cyber_access_program: Option<codex_app_server_protocol::CyberAccessProgram>,
         cloud_selection: Option<&user_message_submission::CloudTurnSettings>,
+        additional_context: HashMap<String, AdditionalContextEntry>,
     ) -> Result<TurnStartResponse> {
         let mut params = TurnStartParams {
             thread_id: thread_id.to_string(),
@@ -2191,6 +2204,7 @@ impl AppServerSession {
             input: items,
             output_schema,
             cyber_access_program,
+            additional_context: (!additional_context.is_empty()).then_some(additional_context),
             ..TurnStartParams::default()
         };
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
@@ -2248,6 +2262,7 @@ impl AppServerSession {
         turn_id: String,
         client_user_message_id: String,
         items: Vec<UserInput>,
+        additional_context: HashMap<String, AdditionalContextEntry>,
     ) -> std::result::Result<TurnSteerResponse, TypedRequestError> {
         let request_id = self.next_request_id();
         self.request_handle
@@ -2259,7 +2274,8 @@ impl AppServerSession {
                     input: items,
                     responsesapi_client_metadata: None,
                     responsesapi_client_metadata_patch: None,
-                    additional_context: None,
+                    additional_context: (!additional_context.is_empty())
+                        .then_some(additional_context),
                     expected_turn_id: turn_id,
                 },
             })
@@ -4287,6 +4303,7 @@ mod tests {
                 Some(output_schema.clone()),
                 Some(CyberAccessProgram::DaybreakBlue.into()),
                 /*cloud_selection*/ None,
+                Default::default(),
             ),
             async {
                 let command = commands.recv().await.expect("cloud turn start");

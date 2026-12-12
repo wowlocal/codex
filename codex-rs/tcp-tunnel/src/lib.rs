@@ -187,8 +187,22 @@ fn tls_config() -> Result<rustls::ClientConfig> {
     .with_no_client_auth())
 }
 
+fn ensure_quic_route(
+    proxy: Option<&codex_required_proxy::RequiredProxy>,
+    host: &str,
+) -> Result<()> {
+    ensure!(
+        proxy.is_none_or(|proxy| proxy.bypasses_host(host)),
+        "HTTP/3 tunnels cannot use the required HTTP proxy; refusing a direct connection"
+    );
+    Ok(())
+}
+
 impl ProxyConnection {
     async fn connect(target: &ProxyTarget, config: &quinn::ClientConfig) -> Result<Self> {
+        // QUIC is UDP and cannot use the mandatory HTTP CONNECT gateway. Reject before
+        // DNS resolution or socket creation; only explicitly direct endpoints are usable.
+        ensure_quic_route(codex_required_proxy::current().as_deref(), &target.host)?;
         for peer in tokio::net::lookup_host((target.host.as_str(), target.port)).await? {
             let attempt = async {
                 let bind = if peer.is_ipv4() {
@@ -271,3 +285,7 @@ async fn bridge_h3_stream(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "required_proxy_tests.rs"]
+mod required_proxy_tests;

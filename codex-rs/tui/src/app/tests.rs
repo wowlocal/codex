@@ -52,10 +52,15 @@ mod home_cleanup_tests;
 mod key_chords;
 #[path = "tests/local_command_scroll_tests.rs"]
 mod local_command_scroll_tests;
+#[cfg(unix)]
+#[path = "tests/local_control_tests.rs"]
+mod local_control_tests;
 #[path = "tests/luna_reserve_recovery_tests.rs"]
 mod luna_reserve_recovery_tests;
 #[path = "tests/marketplace_upgrade_tests.rs"]
 mod marketplace_upgrade_tests;
+#[path = "tests/mcp_apps_bridge_tests.rs"]
+mod mcp_apps_bridge_tests;
 #[path = "tests/mcp_startup.rs"]
 mod mcp_startup;
 #[path = "tests/misalignment_policy_tests.rs"]
@@ -9226,6 +9231,8 @@ async fn make_test_app() -> Box<App> {
         primary_session_configured: None,
         pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
+        mcp_apps_browser: None,
+        parked_mcp_apps_browsers: HashMap::new(),
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
         pending_open_resume_picker: false,
@@ -9343,6 +9350,8 @@ pub(super) async fn make_test_app_with_channels() -> (
             primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
+            mcp_apps_browser: None,
+            parked_mcp_apps_browsers: HashMap::new(),
             pending_startup_thread_start: false,
             pending_server_version_notice: None,
             pending_open_resume_picker: false,

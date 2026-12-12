@@ -6,6 +6,7 @@ version.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
+codex-required-proxy = { workspace = true }
 codex-utils-rustls-provider = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
@@ -14,7 +15,7 @@ httpdate = { workspace = true }
 native-tls = "0.2"
 opentelemetry = { workspace = true }
 ref-cast = "1.0.25"
-reqwest = { workspace = true, features = ["gzip", "json", "rustls-tls", "rustls-tls-native-roots", "stream", "zstd"] }
+reqwest = { workspace = true, features = ["blocking", "gzip", "json", "rustls-tls", "rustls-tls-native-roots", "stream", "zstd"] }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
@@ -48,6 +49,7 @@ windows-sys = { workspace = true, features = [
 workspace = true
 
 [dev-dependencies]
+codex-command-proxy = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }

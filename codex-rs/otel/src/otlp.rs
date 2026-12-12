@@ -36,6 +36,28 @@ pub(crate) fn build_header_map(headers: &std::collections::HashMap<String, Strin
     header_map
 }
 
+/// Tonic does not honor environment proxies. Refuse this transport instead of leaking telemetry.
+/// OTLP/HTTP remains available, including its normal explicit NO_PROXY exemptions.
+pub(crate) fn ensure_grpc_proxy_compatible() -> Result<(), Box<dyn Error>> {
+    if [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .into_iter()
+    .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
+        || codex_required_proxy::is_active()
+    {
+        return Err(config_error(
+            "OTLP/gRPC cannot honor the configured proxy; use OTLP/HTTP instead of a direct connection",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn build_grpc_tls_config(
     endpoint: &str,
     tls_config: ClientTlsConfig,
@@ -79,8 +101,8 @@ pub(crate) fn build_grpc_tls_config(
 pub(crate) fn build_http_client(
     tls: &OtelTlsConfig,
     timeout_var: &str,
-) -> Result<reqwest::blocking::Client, Box<dyn Error>> {
-    if current_tokio_runtime_is_multi_thread() {
+) -> Result<crate::network_policy::BlockingHttpClient, Box<dyn Error>> {
+    let client = if current_tokio_runtime_is_multi_thread() {
         tokio::task::block_in_place(|| build_http_client_inner(tls, timeout_var))
     } else if tokio::runtime::Handle::try_current().is_ok() {
         let tls = tls.clone();
@@ -93,7 +115,8 @@ pub(crate) fn build_http_client(
         .map_err(config_error)
     } else {
         build_http_client_inner(tls, timeout_var)
-    }
+    }?;
+    Ok(crate::network_policy::BlockingHttpClient(client))
 }
 
 pub(crate) fn current_tokio_runtime_is_multi_thread() -> bool {
@@ -109,6 +132,17 @@ fn build_http_client_inner(
 ) -> Result<reqwest::blocking::Client, Box<dyn Error>> {
     let mut builder =
         reqwest::blocking::Client::builder().timeout(resolve_otlp_timeout(timeout_var));
+    // reqwest discovers proxies from the environment, which never holds the required proxy.
+    if codex_required_proxy::is_active() {
+        builder = codex_http_client::configure_required_blocking_reqwest_proxy(builder);
+        if tls.ca_certificate.is_none()
+            && tls.client_certificate.is_none()
+            && tls.client_private_key.is_none()
+        {
+            let config = codex_http_client::build_rustls_client_config_with_custom_ca()?;
+            builder = builder.use_preconfigured_tls(config.as_ref().clone());
+        }
+    }
 
     if let Some(path) = tls.ca_certificate.as_ref() {
         let (pem, location) = read_bytes(path)?;
@@ -189,8 +223,11 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
             headers_helper,
             auth,
         )?);
-    } else if let Some(tls) = tls {
-        builder = builder.with_http_client(build_http_client(tls, timeout_var)?);
+    } else if tls.is_some() || codex_required_proxy::is_active() {
+        // reqwest's default client discovers environment proxies, which never hold the
+        // required proxy, so the required proxy always needs the fork-configured client.
+        let tls = tls.cloned().unwrap_or_default();
+        builder = builder.with_http_client(build_http_client(&tls, timeout_var)?);
     }
 
     // Only the managed HTTP client can enforce the live policy on each request and redirect.

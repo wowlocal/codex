@@ -730,6 +730,12 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
         } => {
             debug!("Using OTLP Grpc exporter for metrics: {endpoint}");
 
+            crate::otlp::ensure_grpc_proxy_compatible().map_err(|error| {
+                MetricsError::InvalidConfig {
+                    message: error.to_string(),
+                }
+            })?;
+
             let header_map = crate::otlp::build_header_map(&headers);
 
             let base_tls_config = ClientTlsConfig::new()
@@ -782,22 +788,24 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
                 exporter_builder = exporter_builder.with_compression(compression);
             }
 
-            let (exporter_builder, unsupported_sdk_policy) = if E::CONFIGURE_HTTP_CLIENT {
-                crate::otlp::configure_http_exporter(
-                    exporter_builder,
-                    factory,
-                    tls.as_ref(),
-                    OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
-                    headers_helper,
-                    auth,
-                    HttpExporterTransport::PreferBlocking,
-                )
-                .map_err(|err| MetricsError::InvalidConfig {
-                    message: err.to_string(),
-                })?
-            } else {
-                (exporter_builder, Some(factory.network_policy().clone()))
-            };
+            // The SDK's default client only discovers environment proxies, never the required one.
+            let (exporter_builder, unsupported_sdk_policy) =
+                if E::CONFIGURE_HTTP_CLIENT || codex_required_proxy::is_active() {
+                    crate::otlp::configure_http_exporter(
+                        exporter_builder,
+                        factory,
+                        tls.as_ref(),
+                        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
+                        headers_helper,
+                        auth,
+                        HttpExporterTransport::PreferBlocking,
+                    )
+                    .map_err(|err| MetricsError::InvalidConfig {
+                        message: err.to_string(),
+                    })?
+                } else {
+                    (exporter_builder, Some(factory.network_policy().clone()))
+                };
 
             exporter_builder
                 .build()
