@@ -163,26 +163,35 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     core_test_support::skip_if_no_network!();
     core_test_support::skip_if_sandbox!();
     const CHILD: &str = "CODEX_TEST_FACTORY_CACHE_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("client::tests::responses_follow_proxy_and_network_policy_changes_within_a_turn")
-            .env(CHILD, "1")
-            .env("HTTP_PROXY", "http://127.0.0.1:1")
-            .env("HTTPS_PROXY", "http://127.0.0.1:1")
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .env_remove("CODEX_CA_CERTIFICATE")
-            .env_remove("SSL_CERT_FILE")
-            .env_remove("SSL_CERT_DIR")
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{output:?}"
-        );
+    let Ok(scenario) = std::env::var(CHILD) else {
+        // The fork gives explicit proxies precedence over system discovery.
+        // Exercise both policies in isolated processes against loopback fixtures.
+        for scenario in ["system", "explicit"] {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .arg("--exact")
+                .arg("client::tests::responses_follow_proxy_and_network_policy_changes_within_a_turn")
+                .env(CHILD, scenario)
+                .env_remove("CODEX_CA_CERTIFICATE")
+                .env_remove("SSL_CERT_FILE")
+                .env_remove("SSL_CERT_DIR");
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+                child.env_remove(key).env_remove(key.to_ascii_lowercase());
+            }
+            if scenario == "explicit" {
+                child
+                    .env("HTTP_PROXY", "http://127.0.0.1:1")
+                    .env("HTTPS_PROXY", "http://127.0.0.1:1")
+                    .env("NO_PROXY", "127.0.0.1,localhost");
+            }
+            let output = child.output().await.unwrap();
+            assert!(
+                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{scenario}: {output:?}"
+            );
+        }
         return;
-    }
+    };
     let origin = MockServer::start().await;
     let proxy = MockServer::start().await;
     for (server, name) in [(&origin, "direct"), (&proxy, "proxy")] {
@@ -207,14 +216,18 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     let routed = fixed.clone().with_network_policy(policy.clone());
 
     // A fixed client must be replaced. A routed client resolves each send.
+    let after_switch = if scenario == "system" { "proxy" } else { "direct" };
     for factory in [fixed, routed] {
         setup.http_client_factory = factory;
-        for (route, expected) in [(None, "direct"), (Some(proxy.uri()), "proxy")] {
+        for (route, expected) in [(None, "direct"), (Some(proxy.uri()), after_switch)] {
             cache_system_proxy_route_for_test(&request.url, route);
             let (transport, _) = cache.for_request(&setup).await.unwrap();
             let response = transport.execute(request.clone()).await.unwrap();
             assert_eq!(response.body.as_ref(), expected.as_bytes());
         }
+    }
+    if scenario == "system" {
+        return;
     }
     cache_system_proxy_route_for_test(&request.url, /*proxy_url*/ None);
     // Use an eligible route for the factory-key check. An uncached client
