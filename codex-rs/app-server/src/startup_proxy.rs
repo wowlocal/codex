@@ -163,6 +163,16 @@ pub async fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
              or `codex proxy set`. Refusing to start without the proxy (kill switch).",
             store.codex_home().display()
         ),
+        // A fresh development home may have no default Keychain at all.
+        // Keep the same quiet startup as an empty store. A locked Keychain,
+        // a previously configured proxy or a required proxy still reports the error.
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        (Err(error), Enforcement::AllowDirect)
+            if error.failure_reason() == Some("no_default_keychain")
+                && !store.revision_path().try_exists()? =>
+        {
+            return Ok(());
+        }
         (Err(error), Enforcement::AllowDirect) => {
             let message = format!(
                 "cannot read the upstream proxy from the system credential store \

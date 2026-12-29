@@ -30,6 +30,7 @@ impl CredentialStoreError {
                 let native = source.downcast_ref::<security_framework::base::Error>()?;
                 match native.code() {
                     -25299 => Some("duplicate_entry"),         // errSecDuplicateItem
+                    -25307 => Some("no_default_keychain"),     // errSecNoDefaultKeychain
                     -25308 => Some("interaction_not_allowed"), // errSecInteractionNotAllowed
                     -128 => Some("user_canceled"),             // errSecUserCanceled
                     _ => None,

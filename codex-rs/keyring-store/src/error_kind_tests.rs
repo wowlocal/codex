@@ -58,6 +58,7 @@ fn length_error_omits_attribute_and_limit() {
 fn keychain_details_preserve_the_original_io_kind() {
     for (code, reason) in [
         (-25299, Some("duplicate_entry")),
+        (-25307, Some("no_default_keychain")),
         (-25308, Some("interaction_not_allowed")),
         (-128, Some("user_canceled")),
         (-25295, None),
