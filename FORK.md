@@ -232,21 +232,40 @@ Local release builds should use a nonzero, fork-qualified SemVer version such as
 `0.180.0-fork.1`. Shipping the workspace placeholder `0.0.0` can activate fixtures and
 announcements intended only for test builds.
 
-For a release-like macOS Apple Silicon artifact, use the upstream Cargo `release` profile for
-`aarch64-apple-darwin`, archive dSYMs, strip the binaries with the upstream release script, and sign
-the final artifacts. Local ad-hoc signing validates binary integrity but is not equivalent to the
-Developer ID signing and notarization used by an official OpenAI release.
+For Apple Silicon releases, use Cargo's `release` profile with
+`CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed` and set `STABLE_GIT_COMMIT` to
+the release commit. Archive the dSYMs before stripping and signing each binary.
+Sign and notarize both images, staple and validate the tickets, then compute
+the download checksums. The fork defaults to one Cargo job. On a build worker,
+use `CARGO_BUILD_JOBS` to select the desired parallelism.
 
-## Local build resource limits
+### Matching V8 and Rust bindings on Apple Silicon
 
-This fork defaults to one Cargo build job in `codex-rs/.cargo/config.toml`.
-Run compilation and tests sequentially on the 24 GB development Mac; do not
-start a release build while a test build or Clippy is still running. Use
-`nice -n 10 cargo build --release --target aarch64-apple-darwin -p codex-cli --bin codex`
-for the release and `NEXTEST_TEST_THREADS=2 nice -n 10 just test -p codex-tui`
-for TUI checks. A larger machine can explicitly override the build limit with
-`-j N`. These settings limit concurrency and scheduling priority, not the
-memory allocation of a single compiler or linker process.
+Use the sandboxed archive and generated bindings from the same Bazel build.
+The published 152.2.0 pair for this target has a different inline typed-array
+limit from the native engine. The package builder selects the source pair
+automatically when no V8 overrides are set. For direct Cargo builds, run the
+following in Bash from the repository root on the build worker.
+
+```bash
+set -e
+pair=$(mktemp)
+GITHUB_ENV="$pair" python3 codex-rs/scripts/build_cargo_v8.py aarch64-apple-darwin
+while IFS= read -r setting; do export "$setting"; done < "$pair"
+rm "$pair"
+cd codex-rs
+just test -p codex-v8-poc --target aarch64-apple-darwin --features sandbox --run-ignored all
+```
+
+Keep the exported values for compilation. The full workspace also needs
+GStreamer 1.28 or later for the voice helper. Use
+`just test --features codex-v8-poc/sandbox` so the V8 checks use the same
+sandbox setting as Code Mode. The separate `codex-v8-poc` checks above
+include the CppGC layout tests for the source-built pair.
+
+The in-process voice tests negotiate TCP and UDP over `127.0.0.1` with
+multicast DNS disabled. They require no inbound LAN access. This applies
+only to the test peers. The normal voice transport keeps its network settings.
 
 The 0.163.0-fork.2 thread identity fix is retained: unified exec and the exec-server
 reapply their command-proxy environment after setting the final `CODEX_THREAD_ID`.
