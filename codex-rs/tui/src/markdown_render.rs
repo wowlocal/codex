@@ -827,7 +827,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             Tag::Emphasis => self.push_inline_style(self.styles.emphasis),
             Tag::Strong => self.push_inline_style(self.styles.strong),
             Tag::Strikethrough => self.push_inline_style(self.styles.strikethrough),
-            Tag::Link { dest_url, .. } => self.push_link(dest_url.to_string(), range.start),
+            Tag::Link { dest_url, .. } => self.push_link(&dest_url, range.start),
             Tag::Image { dest_url, .. } => {
                 self.image_depth += 1;
                 if self.image_depth == 1
@@ -2410,8 +2410,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         span
     }
 
-    fn push_link(&mut self, dest_url: String, source: usize) {
+    fn push_link(&mut self, dest_url: &str, source: usize) {
         self.start_pending_inline_line();
+        let dest_url = local_links::unwrap_local_target(dest_url).to_owned();
         let style_label = (self.is_hidden_link_destination)(&dest_url);
         if style_label {
             self.push_inline_style(self.styles.link);

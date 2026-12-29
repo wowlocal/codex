@@ -117,10 +117,28 @@ pub(super) fn local_image_path(
     resolved.is_absolute().then_some(resolved)
 }
 
+/// Model replies sometimes wrap a Markdown destination in code delimiters.
+/// Strip balanced wrappers only around an explicit local path. Leave literal
+/// filenames, encoded delimiters and web URLs alone.
+pub(super) fn unwrap_local_target(destination: &str) -> &str {
+    let mut candidate = destination;
+    for (open, close) in [('`', '`'), ('<', '>')] {
+        if let Some(inner) = candidate.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
+            candidate = inner.trim();
+        }
+    }
+    if candidate.len() != destination.len() && is_local_path_like_link(candidate) {
+        candidate
+    } else {
+        destination
+    }
+}
+
 pub(crate) fn sidebar_file_link(destination: &str) -> Option<FileLink> {
     if destination.len() > 8192 || destination.contains('?') {
         return None;
     }
+    let destination = unwrap_local_target(destination);
     if destination.starts_with("file://") && Url::parse(destination).ok()?.has_host() {
         return None;
     }

@@ -347,7 +347,8 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
         &format!(
             "[Report](../Draft%20%231.html) [Source](./lib.rs#L42) [Data]({root}/.cache/no-ext) \
              [Installer](./setup.command) [Package](./setup.pkg) [Windows](./setup.msix) \
-             [Gzip](./bundle.tgz) [XZ](./bundle.tar.xz) [PDF](./report.pdf)"
+             [Gzip](./bundle.tgz) [XZ](./bundle.tar.xz) [PDF](./report.pdf) \
+             [First](`./page.html`) [Second](<./My Report.htm>)"
         ),
         /*width*/ 48,
     );
@@ -382,6 +383,8 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
     Source → /project/lib.rs
     Data → /.cache/no-ext
     PDF → /project/report.pdf
+    First → /project/page.html
+    Second → /project/My%20Report.htm
     ");
     #[cfg(unix)]
     {
@@ -393,6 +396,44 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
             .iter()
             .find_map(|cell| osc8_hyperlink_parts(cell.symbol()));
         assert_eq!(first, Some(("file://build-host/Draft%20%231.html", "R")));
+    }
+}
+
+#[test]
+fn html_report_label_offers_the_same_target_to_the_terminal_and_to_modified_clicks() {
+    use crate::custom_terminal::osc8_hyperlink_parts;
+    use crate::sidebar_file::Action;
+    use crate::sidebar_file::transcript_action;
+    use codex_utils_path_uri::PathUri;
+
+    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    let root = if cfg!(windows) { "file:///C:" } else { "file://" };
+    let cwd = PathUri::parse(&format!("{root}/project")).unwrap();
+    let (mut view, cells) = transcript("[Report](./My%20Report.html)", /*width*/ 32);
+    view.document_links = true;
+    let mut buffer = Buffer::empty(view.area);
+    view.render(view.area, &mut buffer, &cells);
+    view.paint_terminal_file_links(&mut buffer, &cwd, FileLinkHost::Pane);
+    let (area, _) = view.visible_document_links().next().expect("report link");
+    let url = format!("{root}/project/My%20Report.html");
+    for point in area.positions() {
+        let (target, _) = osc8_hyperlink_parts(buffer[point].symbol()).expect("terminal link");
+        assert_eq!(target, url);
+    }
+
+    for modifiers in [KeyModifiers::SUPER, KeyModifiers::CONTROL] {
+        let down = MouseEvent {
+            modifiers,
+            ..mouse(MouseEventKind::Down(MouseButton::Left), area.x, area.y)
+        };
+        let Some(ViewAction::OpenDocument(link)) = view.handle_mouse(down, &cells) else {
+            panic!("a forwarded modified click should open the report");
+        };
+        assert_eq!(
+            (link.path.as_str(), transcript_action(&link, /*image_preview*/ false)),
+            ("./My Report.html", Some(Action::OpenBrowser))
+        );
+        assert!(view.selection.is_none());
     }
 }
 

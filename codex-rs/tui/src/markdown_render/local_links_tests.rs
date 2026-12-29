@@ -4,7 +4,23 @@ use super::FileLink;
 use super::SourceLocation;
 use super::sidebar_file_link;
 use super::trim_trailing_local_path_separator;
+use super::unwrap_local_target;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn formatted_destinations_keep_file_locations_and_respect_uri_boundaries() {
+    assert_eq!(
+        sidebar_file_link("`<./My%20Report.html#L12>`"),
+        Some(FileLink {
+            path: "./My Report.html".into(),
+            location: Some(SourceLocation::single(/*line*/ 12, /*column*/ None)),
+        })
+    );
+    assert_eq!(sidebar_file_link("`file://other-host/report.html`"), None);
+    for path in ["`https://example.org/a`", "`./no-end", "./%60name%60.html", "`literal`"] {
+        assert_eq!(unwrap_local_target(path), path);
+    }
+}
 
 #[test]
 fn trailing_separator_trimming_preserves_local_roots() {
