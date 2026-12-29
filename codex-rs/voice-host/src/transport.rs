@@ -26,6 +26,13 @@ use webrtc::peer_connection::RTCSessionDescription;
 const WAIT: Duration = Duration::from_secs(/*secs*/ 15);
 const MAX_REMOTE_CHANNELS: usize = 32;
 const MAX_REMOTE_CANDIDATES: usize = 32;
+// In-process test peers share a host. Wildcards make WebRTC enumerate LAN
+// and VM interfaces and send connectivity checks over each of them.
+const BIND_ADDRESSES: &[&str] = if cfg!(test) {
+    &["127.0.0.1:0"]
+} else {
+    &["0.0.0.0:0", "[::]:0"]
+};
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
@@ -102,8 +109,11 @@ impl Transport {
             .map_err(|_| "invalid voice ICE attempt budget")?;
         let settings = webrtc::peer_connection::SettingEngineBuilder::new()
             .with_ice_connection_attempts(Some(check_interval), Some(attempts))
-            .with_sctp_max_receive_buffer_size(/*size*/ 64 * 1024)
-            .build();
+            .with_sctp_max_receive_buffer_size(/*size*/ 64 * 1024);
+        // mDNS opens its own wildcard UDP socket even with explicit ICE addresses.
+        #[cfg(test)]
+        let settings = settings.with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled);
+        let settings = settings.build();
         let connection: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_interceptor_registry(ingress.into_registry())
@@ -111,8 +121,8 @@ impl Transport {
                 .with_runtime(runtime)
                 .with_setting_engine(settings)
                 .with_handler(events.clone())
-                .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
-                .with_tcp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+                .with_udp_addrs(BIND_ADDRESSES.to_vec())
+                .with_tcp_addrs(BIND_ADDRESSES.to_vec())
                 .with_data_channel_send_buffer_limit(/*bytes*/ 64 * 1024)
                 .build()
                 .await

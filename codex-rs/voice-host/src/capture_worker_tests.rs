@@ -162,6 +162,7 @@ async fn capture_reaches_remote_rtp_and_mute_discards_queued_and_partial_audio()
         let (media, _) = AudioTrack::new().unwrap();
         let settings = webrtc::peer_connection::SettingEngineBuilder::new()
             .with_lite(/*lite*/ true)
+            .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled)
             .build();
         let remote = PeerConnectionBuilder::new()
             .with_media_engine(media)
@@ -170,7 +171,7 @@ async fn capture_reaches_remote_rtp_and_mute_discards_queued_and_partial_audio()
             .with_interceptor_registry(crate::incoming::rtp_registry(move |packet, _| {
                 sender.try_send(packet).unwrap()
             }))
-            .with_udp_addrs(vec!["0.0.0.0:0"])
+            .with_udp_addrs(vec!["127.0.0.1:0"])
             .build()
             .await
             .unwrap();

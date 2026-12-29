@@ -47,6 +47,7 @@ impl Runtime for DelayedNetwork {
     }
 
     fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        assert!(socket.local_addr()?.ip().is_loopback());
         Ok(Arc::new(LossyUdp {
             inner: self.inner.wrap_udp_socket(socket)?,
             first_send: self.first_send.clone(),
@@ -57,6 +58,7 @@ impl Runtime for DelayedNetwork {
         &self,
         listener: std::net::TcpListener,
     ) -> io::Result<Arc<dyn AsyncTcpListener>> {
+        assert!(listener.local_addr()?.ip().is_loopback());
         self.inner.wrap_tcp_listener(listener)
     }
 
@@ -64,6 +66,7 @@ impl Runtime for DelayedNetwork {
         &self,
         remote_addr: SocketAddr,
     ) -> BoxFuture<'_, io::Result<Arc<dyn AsyncTcpStream>>> {
+        assert!(remote_addr.ip().is_loopback());
         Box::pin(async move {
             self.inner.sleep(INITIAL_OUTAGE).await;
             self.inner.connect_tcp(remote_addr).await

@@ -48,6 +48,15 @@ async fn negotiates_after_early_packet_loss_and_slow_tcp_connect() {
     check_negotiation(Arc::new(network::DelayedNetwork::default())).await;
 }
 
+fn assert_loopback_candidates(sdp: &str) {
+    let advertised = sdp
+        .lines()
+        .filter(|line| line.starts_with("a=candidate:"))
+        .map(|line| line.split_ascii_whitespace().nth(4).expect("ICE address"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(advertised, std::collections::BTreeSet::from(["127.0.0.1"]));
+}
+
 async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
     for tcp in [false, true] {
         timeout(Duration::from_secs(/*secs*/ 30), async {
@@ -55,6 +64,7 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
             let gathered = Arc::new(Notify::new());
             let settings = webrtc::peer_connection::SettingEngineBuilder::new()
                 .with_lite(/*lite*/ true)
+                .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled)
                 .build();
             let (media, mut remote_audio) = crate::audio_track::AudioTrack::new().unwrap();
             let builder = PeerConnectionBuilder::new()
@@ -62,9 +72,9 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
                 .with_setting_engine(settings)
                 .with_handler(Arc::new(RemoteEvents(sender, gathered.clone())));
             let remote = if tcp {
-                builder.with_tcp_addrs(vec!["0.0.0.0:0"])
+                builder.with_tcp_addrs(BIND_ADDRESSES.to_vec())
             } else {
-                builder.with_udp_addrs(vec!["0.0.0.0:0"])
+                builder.with_udp_addrs(BIND_ADDRESSES.to_vec())
             }
             .build()
             .await
@@ -72,11 +82,13 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
             remote.add_track(remote_audio.track.clone()).await.unwrap();
             let mut local = Transport::with_runtime(runtime.clone()).await.unwrap();
             let offer = RTCSessionDescription::offer(local.offer().await.unwrap()).unwrap();
+            assert_loopback_candidates(&offer.sdp);
             remote.set_remote_description(offer).await.unwrap();
             let answer = remote.create_answer(/*options*/ None).await.unwrap();
             remote.set_local_description(answer).await.unwrap();
             gathered.notified().await;
             let mut answer = remote.local_description().await.unwrap().sdp;
+            assert_loopback_candidates(&answer);
             let candidates: Vec<_> = answer
                 .lines()
                 .filter(|line| line.starts_with("a=candidate:"))
