@@ -37,11 +37,34 @@ enum ProxyAction {
     Import,
     /// For agents: show or change how this thread's commands reach the network.
     Route(RouteCommand),
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    LoginAgent,
+    /// Check the macOS login agent without displaying the proxy address.
+    #[cfg(target_os = "macos")]
+    AgentStatus,
 }
 
-pub(crate) fn run(command: ProxyCommand, startup: &StartupProxyConfig) -> anyhow::Result<()> {
+pub(crate) async fn run(command: ProxyCommand, startup: &StartupProxyConfig) -> anyhow::Result<()> {
     let store = ProxyStore::for_codex_home()?;
     match command.action {
+        #[cfg(target_os = "macos")]
+        ProxyAction::LoginAgent => {
+            refuse_in_agent_session("login-agent")?;
+            return crate::startup_proxy::serve_login_agent(startup).await;
+        }
+        #[cfg(target_os = "macos")]
+        ProxyAction::AgentStatus => {
+            anyhow::ensure!(
+                startup.path == store.codex_home().join("config.toml"),
+                "The login agent uses CODEX_HOME/config.toml"
+            );
+            anyhow::ensure!(
+                codex_command_proxy::login_agent::available(store.codex_home()).await?,
+                "No login agent is listening for this Codex home."
+            );
+            println!("The macOS login agent is ready and the upstream proxy is configured.");
+        }
         ProxyAction::Route(route) => return proxy_route_cmd::run(route),
         ProxyAction::Set => {
             refuse_in_agent_session("set")?;
@@ -55,7 +78,7 @@ pub(crate) fn run(command: ProxyCommand, startup: &StartupProxyConfig) -> anyhow
             );
             install_skill(&store)?;
         }
-        ProxyAction::Status => print_status(&store, startup),
+        ProxyAction::Status => print_status(&store, startup).await?,
         ProxyAction::Clear => {
             refuse_in_agent_session("clear")?;
             if store.delete()? {
@@ -149,9 +172,22 @@ fn read_hidden_line(prompt: &str) -> anyhow::Result<String> {
     line
 }
 
-fn print_status(store: &ProxyStore, startup: &StartupProxyConfig) {
+async fn print_status(store: &ProxyStore, startup: &StartupProxyConfig) -> anyhow::Result<()> {
     let home = store.codex_home().display();
-    match store.load() {
+    #[cfg(target_os = "macos")]
+    let through_agent = startup.path == store.codex_home().join("config.toml")
+        && codex_command_proxy::login_agent::available(store.codex_home()).await?;
+    #[cfg(not(target_os = "macos"))]
+    let through_agent = false;
+    if through_agent {
+        println!("Upstream proxy: configured (macOS login agent)");
+        println!("Codex home: {home}");
+        let direct = codex_required_proxy::IMPLICIT_DIRECT.iter().copied()
+            .chain(startup.direct.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        println!("Direct: {}", direct.join(", "));
+    } else {
+        match store.load() {
         Ok(Some(url)) => match RequiredProxy::new(&url, &startup.direct) {
             Ok(proxy) => {
                 println!(
@@ -165,6 +201,7 @@ fn print_status(store: &ProxyStore, startup: &StartupProxyConfig) {
         },
         Ok(None) => println!("No upstream proxy is stored for {home}."),
         Err(error) => println!("Cannot read the system credential store: {error}"),
+        }
     }
     let kill_switch = match Enforcement::from_env() {
         Enforcement::Required => "on",
@@ -178,6 +215,7 @@ fn print_status(store: &ProxyStore, startup: &StartupProxyConfig) {
             startup.env_proxy_keys.join(", ")
         );
     }
+    Ok(())
 }
 
 fn import(store: &ProxyStore, startup: &StartupProxyConfig) -> anyhow::Result<()> {

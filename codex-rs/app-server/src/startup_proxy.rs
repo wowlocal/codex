@@ -7,6 +7,8 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+#[cfg(target_os = "macos")]
+use anyhow::Context;
 use codex_keyring_store::CredentialStoreError;
 use codex_keyring_store::DefaultKeyringStore;
 use codex_keyring_store::KeyringStore;
@@ -44,6 +46,7 @@ impl Enforcement {
 }
 
 /// Where one Codex home keeps its upstream proxy: each home has its own credential.
+#[derive(Clone)]
 pub struct ProxyStore {
     codex_home: PathBuf,
     account: String,
@@ -100,9 +103,7 @@ impl ProxyStore {
     }
 }
 
-/// Installs the required proxy, or refuses to start without one (kill switch).
-#[allow(clippy::print_stderr)]
-pub fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
+fn validate_startup(startup: &StartupProxyConfig) -> anyhow::Result<()> {
     anyhow::ensure!(
         startup.env_proxy_keys.is_empty(),
         "{} sets {} in [env], which no longer configures the proxy. Run `codex proxy import` \
@@ -110,7 +111,50 @@ pub fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
         startup.path.display(),
         startup.env_proxy_keys.join(", ")
     );
+    Ok(())
+}
+
+/// Serve the signed CLI's loopback connections in the GUI login session.
+#[cfg(target_os = "macos")]
+pub async fn serve_login_agent(startup: &StartupProxyConfig) -> anyhow::Result<()> {
+    validate_startup(startup)?;
     let store = ProxyStore::for_codex_home()?;
+    let home = store.codex_home().to_owned();
+    let path = home.join("config.toml");
+    anyhow::ensure!(startup.path == path, "The login agent uses CODEX_HOME/config.toml");
+    codex_command_proxy::login_agent::serve(&home, move || {
+        let proxy = reload(&store, &path).ok()?;
+        let reloader = watch(store.clone(), path.clone());
+        Some(codex_required_proxy::LiveProxy::new(proxy, Some(reloader)))
+    }).await?;
+    Ok(())
+}
+
+/// Install the required proxy before creating clients. A custom startup
+/// configuration must not inherit another configuration's direct routes.
+#[allow(clippy::print_stderr)]
+pub async fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
+    validate_startup(startup)?;
+    let store = ProxyStore::for_codex_home()?;
+    #[cfg(target_os = "macos")]
+    if startup.path == store.codex_home().join("config.toml")
+        && let Some(address) = codex_command_proxy::login_agent::attach(store.codex_home())
+            .await
+            .context("Cannot establish a trusted connection to the macOS proxy login agent")?
+    {
+        // Preserve the client's own direct routes (including plaintext HTTP/2).
+        // The agent independently applies the same policy to child commands.
+        let url = format!("http://{address}");
+        let proxy = RequiredProxy::new(&url, &startup.direct)?;
+        let path = startup.path.clone();
+        let reloader = Reloader::new(vec![path.clone()], RELOAD_INTERVAL, move || {
+            let direct = startup_env::read_direct(&path).map_err(|error| error.to_string())?;
+            RequiredProxy::new(&url, &direct).map_err(|error| error.to_string())
+        });
+        codex_required_proxy::install(proxy, Some(reloader))?;
+        codex_required_proxy::set_command_proxy(address)?;
+        return Ok(());
+    }
     let url = match (store.load(), Enforcement::from_env()) {
         (Ok(Some(url)), _) => url,
         (Ok(None), Enforcement::AllowDirect) => return Ok(()),
@@ -132,11 +176,7 @@ pub fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
         ),
     };
     let proxy = RequiredProxy::new(&url, &startup.direct)?;
-    let watched = vec![store.revision_path(), startup.path.clone()];
-    let config_path = startup.path.clone();
-    let reloader = Reloader::new(watched, RELOAD_INTERVAL, move || {
-        reload(&store, &config_path)
-    });
+    let reloader = watch(store, startup.path.clone());
     codex_required_proxy::install(proxy, Some(reloader))?;
 
     // Programs started by Codex reach the network through a loopback proxy without credentials.
@@ -148,6 +188,11 @@ pub fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
     )?;
     codex_required_proxy::set_command_proxy(address)?;
     Ok(())
+}
+
+fn watch(store: ProxyStore, config_path: PathBuf) -> Reloader {
+    let watched = vec![store.revision_path(), config_path.clone()];
+    Reloader::new(watched, RELOAD_INTERVAL, move || reload(&store, &config_path))
 }
 
 fn reload(store: &ProxyStore, config_path: &Path) -> Result<RequiredProxy, String> {

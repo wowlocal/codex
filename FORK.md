@@ -6,7 +6,7 @@ possible. The current fork-specific behavior is:
 - the MCP Apps browser bridge, including reconnect recovery;
 - a required upstream proxy stored in the OS credential store, with a kill switch, for HTTP,
   Responses and Realtime WebSocket clients, and a loopback command proxy for agent commands
-  and MCP servers;
+  and MCP servers, with an optional macOS login agent for Rex and SSH sessions;
 - startup `[env]` loading in the CLI binary; and
 - native TUI settings control compatible with BUSY Codex protocol version 1.
 
@@ -21,6 +21,50 @@ settings confirmations remain bound to their owning backend, and views carry the
 registration's environment. Since 0.177.3 the fork follows upstream for MCP App UI
 metadata: tool catalogs keep `ui.resourceUri` whether or not a client negotiated MCP Apps
 (earlier fork releases stripped it). App-only tools remain available to the browser.
+
+## Local report links
+
+Codex 0.180.0 supplies OSC 8 file links for visible document labels in supported
+terminals. In Rex, Command-click follows the terminal's file link. When Codex
+receives a local click, it opens HTML reports in the default browser. A source
+location such as `report.html#L12` opens at the requested line in the sidebar.
+Remote workspaces and unsupported desktop sessions keep the existing restrictions.
+
+This fork also backports [#70404](https://github.com/openai/codex/pull/70404) so a
+small pointer movement within a cell preserves a click. It adapts the local target
+normalization from [eb4d5967a9](https://github.com/openai/codex/commit/eb4d5967a93c981344d8bf4952d1a6fd5304adec)
+for paths wrapped in backticks or angle brackets.
+
+## macOS login agent
+
+Copy the entire **Codex CLI** folder to a permanent, writable location. With
+the proxy already configured, run the following once from that folder as the
+logged-in user. No administrator access is required.
+
+```sh
+./scripts/codex-login-agent.sh install
+```
+
+After the next reboot, sign in to the macOS desktop once. Start Codex normally
+from Rex, SSH, or Terminal. The agent runs until logout and uses the existing
+login Keychain item. It does not unlock Keychain, save the login password,
+or run before graphical login. If the login Keychain remains locked in the
+desktop session, macOS may still require you to unlock it there.
+
+The CLI and standalone App Server authenticate the agent in both directions
+using the local user ID, kernel audit token and code signature. Each process
+keeps its own loopback listener and transfers accepted connections over a
+private Unix socket. The agent reads the upstream secret and applies it to its
+own requests. Each connection to the agent has separate thread routing state.
+The LaunchAgent plist contains no secrets.
+
+The agent serves the selected `CODEX_HOME` and its normal `config.toml`. A
+different home or custom `CODEX_FORK_CONFIG` keeps the standard credential
+store path. Use the GUI session for credential changes. Run `codex proxy agent-status`
+to check the agent without printing the proxy address. After moving the CLI
+folder, run the installer again. To revert to direct Keychain access, run
+`./scripts/codex-login-agent.sh uninstall` and restart Codex. The credential
+remains in Keychain.
 
 ## Required upstream proxy
 

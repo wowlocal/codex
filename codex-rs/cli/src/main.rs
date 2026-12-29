@@ -1199,7 +1199,7 @@ async fn dispatch_cli(
         Some(Subcommand::AppServer(app_server))
             if matches!(app_server.subcommand, Some(AppServerSubcommand::Proxy(_)))
     ) {
-        startup_proxy::install(&startup_proxy)?;
+        startup_proxy::install(&startup_proxy).await?;
     }
     // Retain the launch target through TUI exit, even if a launcher changes selection.
     let daemon_cli_executable = arg0_paths
@@ -1927,7 +1927,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "proxy",
             )?;
-            proxy_cmd::run(proxy_cli, &startup_proxy)?;
+            proxy_cmd::run(proxy_cli, &startup_proxy).await?;
         }
         Some(Subcommand::Update) => {
             reject_remote_mode_for_subcommand(
