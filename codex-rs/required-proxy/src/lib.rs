@@ -30,7 +30,7 @@ pub use direct::IMPLICIT_DIRECT;
 pub use direct::PINNED_DOMAINS;
 pub use direct::is_pinned_host;
 
-static STATE: OnceLock<State> = OnceLock::new();
+static STATE: OnceLock<LiveProxy> = OnceLock::new();
 static COMMAND_PROXY: OnceLock<SocketAddr> = OnceLock::new();
 
 /// Proxy username for programs started by Codex itself, such as MCP servers.
@@ -194,18 +194,32 @@ impl Reloader {
     }
 }
 
-struct State {
+/// A proxy and its reload policy, scoped to a process or one login-agent session.
+pub struct LiveProxy {
     current: RwLock<Arc<RequiredProxy>>,
     reloader: Option<Reloader>,
+}
+
+impl LiveProxy {
+    pub fn new(proxy: RequiredProxy, reloader: Option<Reloader>) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(proxy)),
+            reloader,
+        }
+    }
+
+    pub fn current(&self) -> Arc<RequiredProxy> {
+        if let Some(reloader) = &self.reloader {
+            reloader.refresh(&self.current);
+        }
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// Installs the process-wide upstream proxy. Call once, before any network client starts.
 pub fn install(proxy: RequiredProxy, reloader: Option<Reloader>) -> Result<(), RequiredProxyError> {
     STATE
-        .set(State {
-            current: RwLock::new(Arc::new(proxy)),
-            reloader,
-        })
+        .set(LiveProxy::new(proxy, reloader))
         .map_err(|_| RequiredProxyError::AlreadyInstalled)
 }
 
@@ -216,13 +230,7 @@ pub fn is_active() -> bool {
 
 /// The current upstream proxy, if this process requires one.
 pub fn current() -> Option<Arc<RequiredProxy>> {
-    let state = STATE.get()?;
-    if let Some(reloader) = &state.reloader {
-        reloader.refresh(&state.current);
-    }
-    Some(Arc::clone(
-        &state.current.read().unwrap_or_else(PoisonError::into_inner),
-    ))
+    STATE.get().map(LiveProxy::current)
 }
 
 /// Publishes the loopback proxy that programs started by Codex use. Call once.

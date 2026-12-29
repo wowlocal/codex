@@ -93,6 +93,104 @@ async fn codex_traffic_uses_the_upstream_proxy_with_its_credentials() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process() -> io::Result<()> {
+    use codex_required_proxy::LiveProxy;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+
+    const CHILD_HOME: &str = "CODEX_TEST_PROXY_AGENT_HOME";
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let address = login_agent::attach(Path::new(&home)).await?.unwrap();
+        let request = "GET http://example.invalid/child HTTP/1.1\r\nHost: example.invalid\r\n\r\n";
+        assert!(exchange(address, request.into()).await.ends_with("\r\n\r\nupstream"));
+        return Ok(());
+    }
+
+    let home = tempfile::tempdir_in("/tmp")?;
+    let dir = home.path().join("login-proxy");
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    drop(std::os::unix::net::UnixListener::bind(dir.join("v1.sock"))?);
+    let (upstream, seen) = fake_upstream().await;
+    let serve = login_agent::serve(home.path(), move || {
+        let proxy = RequiredProxy::new(&format!("http://user:secret@{upstream}"), &[]).unwrap();
+        Some(LiveProxy::new(proxy, /*reloader*/ None))
+    });
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child.args(["--exact", "tests::login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process"])
+        .env(CHILD_HOME, home.path());
+    tokio::select! {
+        biased;
+        result = serve => panic!("login agent exited: {result:?}"),
+        result = async {
+            // Wait until the stale listener has been replaced before spawning the client.
+            while !login_agent::available(home.path()).await? {
+                tokio::task::yield_now().await;
+            }
+            tokio::task::spawn_blocking(move || child.output()).await?
+        } => {
+            let output = result?;
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["GET http://example.invalid/child HTTP/1.1\r\nHost: example.invalid\r\n\
+          Connection: close\r\nProxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n\r\n"]
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn login_agent_forwards_streams_and_isolates_route_changes_between_clients() {
+    use codex_required_proxy::LiveProxy;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let (upstream, seen) = fake_upstream().await;
+    let configured = Arc::new(AtomicBool::new(true));
+    let available = Arc::clone(&configured);
+    let serve = login_agent::serve(home.path(), move || {
+        let proxy = RequiredProxy::new(&format!("http://user:secret@{upstream}"), &[]).unwrap();
+        available
+            .load(Ordering::Acquire)
+            .then(|| LiveProxy::new(proxy, /*reloader*/ None))
+    });
+    // Poll the listener through bind before connecting, without a timing dependency.
+    tokio::select! {
+        biased;
+        result = serve => panic!("login agent exited: {result:?}"),
+        () = async {
+            let first = login_agent::attach(home.path()).await.unwrap().unwrap();
+            let second = login_agent::attach(home.path()).await.unwrap().unwrap();
+            let thread = identity_header("thread-t1");
+            let update = r#"{"default":"direct"}"#;
+            let post = format!(
+                "POST http://{CONTROL_HOST}{ROUTING_PATH} HTTP/1.1\r\nHost: {CONTROL_HOST}\r\n\
+                 {thread}Content-Length: {}\r\n\r\n{update}", update.len()
+            );
+            assert!(exchange(first, post).await.contains(r#""default":"direct""#));
+            let get = format!(
+                "GET http://{CONTROL_HOST}{ROUTING_PATH} HTTP/1.1\r\nHost: {CONTROL_HOST}\r\n{thread}\r\n"
+            );
+            assert!(exchange(second, get).await.contains(r#""default":"proxy""#));
+            let connect = format!("CONNECT api.openai.com:443 HTTP/1.1\r\n{thread}\r\n");
+            let get = "GET http://example.invalid/a HTTP/1.1\r\nHost: example.invalid\r\n\r\n";
+            let (tunnel, plain) = tokio::join!(exchange(first, connect), exchange(first, get.into()));
+            assert!(tunnel.starts_with("HTTP/1.1 200 "));
+            assert!(plain.ends_with("\r\n\r\nupstream"));
+            configured.store(false, Ordering::Release);
+            assert!(login_agent::attach(home.path()).await.is_err());
+        } => {}
+    }
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|head| head.contains("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=")));
+}
+
 #[tokio::test]
 async fn forwards_tunnel_bytes_buffered_with_the_upstream_connect_response() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.expect("bind");

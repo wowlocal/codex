@@ -10,6 +10,8 @@
 //! This is cooperative routing for programs that honor proxy variables, not a firewall.
 
 mod head;
+#[cfg(target_os = "macos")]
+pub mod login_agent;
 mod route;
 mod upstream;
 
@@ -47,6 +49,17 @@ struct State {
     policies: Policies,
 }
 
+impl State {
+    fn dispatch(self: &Arc<Self>, client: TcpStream) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = handle(client, &state).await {
+                tracing::debug!(%error, "command proxy connection ended");
+            }
+        });
+    }
+}
+
 /// Serves the command proxy on `listener` and returns its address.
 ///
 /// `required` returns the current upstream proxy; without one, every request fails.
@@ -62,14 +75,7 @@ pub fn spawn(
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
-                Ok((client, _)) => {
-                    let state = Arc::clone(&state);
-                    tokio::spawn(async move {
-                        if let Err(error) = handle(client, &state).await {
-                            tracing::debug!(%error, "command proxy connection ended");
-                        }
-                    });
-                }
+                Ok((client, _)) => state.dispatch(client),
                 Err(error) => tracing::warn!(%error, "command proxy accept failed"),
             }
         }
