@@ -164,10 +164,22 @@ pub async fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
             store.codex_home().display()
         ),
         (Err(error), Enforcement::AllowDirect) => {
-            eprintln!(
-                "warning: cannot read the upstream proxy from the system credential store \
+            let message = format!(
+                "cannot read the upstream proxy from the system credential store \
                  ({error}); continuing without it"
             );
+            // Startup runs before the app-server installs its log subscriber.
+            // Keep stderr machine-readable even in a home with no default Keychain.
+            match crate::log_format_from_env() {
+                crate::LogFormat::Json => {
+                    let subscriber = tracing_subscriber::fmt()
+                        .json()
+                        .with_writer(codex_app_server_daemon::stderr_writer)
+                        .finish();
+                    tracing::subscriber::with_default(subscriber, || tracing::warn!("{message}"));
+                }
+                crate::LogFormat::Default => eprintln!("warning: {message}"),
+            }
             return Ok(());
         }
         (Err(error), Enforcement::Required) => anyhow::bail!(
