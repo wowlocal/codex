@@ -404,10 +404,16 @@ async fn model_list_reuses_catalog_until_account_change() -> Result<()> {
 async fn model_list_preserves_invalid_startup_config_fallback() -> Result<()> {
     let home = TempDir::new()?;
     std::fs::write(home.path().join("config.toml"), "model = [")?;
+    // Fork: malformed startup TOML stops startup, so read startup settings from a valid file.
+    let fork_config = home.path().join("fork-startup.toml");
+    std::fs::write(&fork_config, "")?;
     let mut server = TestAppServer::builder()
         .with_mock_chatgpt_backend()
         .with_codex_home(home.path())
-        .with_env_overrides(&[("OPENAI_API_KEY", None)])
+        .with_env_overrides(&[
+            ("OPENAI_API_KEY", None),
+            ("CODEX_FORK_CONFIG", fork_config.to_str()),
+        ])
         .build_initialized_with_timeout(Duration::from_secs(/*secs*/ 60))
         .await?;
     let initial = list_models(&mut server).await?;

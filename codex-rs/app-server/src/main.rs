@@ -7,6 +7,8 @@ use codex_app_server::AppServerTransport;
 use codex_app_server::PluginMcpLaunchArgs;
 use codex_app_server::PluginStartupTasks;
 use codex_app_server::run_main_with_transport_options;
+use codex_app_server::startup_env;
+use codex_app_server::startup_proxy;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_config::LoaderOverrides;
@@ -87,6 +89,8 @@ struct AppServerArgs {
 }
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: no runtime or application threads exist before startup initialization.
+    let startup_proxy = unsafe { startup_env::apply()? };
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         let AppServerArgs {
@@ -107,6 +111,9 @@ fn main() -> anyhow::Result<()> {
         let log_dir_requested = server_startup.log_dir_requested();
         config_overrides.legacy_keys().map_err(anyhow::Error::msg)?;
         let legacy_option_warnings = server_startup.apply(&mut config_overrides);
+        if !codex_required_proxy::bootstrap_local_helper_from_env()? {
+            startup_proxy::install(&startup_proxy)?;
+        }
         let loader_overrides = if disable_managed_config_from_debug_env() {
             LoaderOverrides::without_managed_config_for_tests()
         } else {

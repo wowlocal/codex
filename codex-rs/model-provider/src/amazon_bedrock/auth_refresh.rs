@@ -53,6 +53,10 @@ impl AwsAuthRecovery {
         };
         command
             .args(self.config.args.iter().map(Deref::deref))
+            .envs(
+                codex_required_proxy::command_proxy_env_checked(/*thread_id*/ None)
+                    .map_err(std::io::Error::other)?,
+            )
             .stdin(if interactive {
                 Stdio::inherit()
             } else {

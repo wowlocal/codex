@@ -396,6 +396,10 @@ async fn automatic_upgrade_isolates_git_while_explicit_install_preserves_configu
     if invalid_user_config {
         // Runtime definitions remain available when startup ignores malformed user config.
         std::fs::write(&config_path, "invalid = [")?;
+        // Fork: malformed startup TOML stops startup, so read startup settings elsewhere.
+        let fork_config = codex_home.path().join("fork-startup.toml");
+        std::fs::write(&fork_config, "")?;
+        builder = builder.with_env_overrides(&[("CODEX_FORK_CONFIG", fork_config.to_str())]);
         let marketplace_override = format!(
             "marketplaces.trusted={{ source_type = 'git', source = {} }}",
             serde_json::to_string(&source_path)?,

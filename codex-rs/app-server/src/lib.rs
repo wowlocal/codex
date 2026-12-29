@@ -148,6 +148,8 @@ mod request_serialization;
 mod server_request_error;
 mod skills_watcher;
 mod startup_error;
+pub mod startup_env;
+pub mod startup_proxy;
 mod startup_warnings;
 mod thread_image_references;
 mod thread_sample;

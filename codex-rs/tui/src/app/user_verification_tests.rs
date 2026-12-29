@@ -200,7 +200,7 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
         }
         color_eyre::eyre::bail!("connection closed before the elicitation response");
     });
-    let client = crate::connect_remote_app_server(endpoint).await?;
+    let client = crate::connect_remote_app_server(endpoint, Default::default()).await?;
     let shows_prompt = matches!(
         scenario,
         RpcScenario::Success | RpcScenario::CancelWithQueuedProof | RpcScenario::RemoteWorkspace

@@ -512,6 +512,22 @@ impl App {
             tui.suspend_context.sleep = app_event_tx.system_sleep.linux.clone();
         }
         let _system_sleep_monitor = crate::system_sleep::start(app_event_tx.system_sleep.clone());
+        let mcp_apps_browser = if config.features.enabled(Feature::EnableMcpApps) {
+            match McpAppsBrowser::start(
+                app_server.backend_id(),
+                app_server.request_handle(),
+                app_event_tx.clone(),
+            )
+            .await
+            {
+                Ok(browser) => Some(browser),
+                Err(err) => {
+                    return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
+                }
+            }
+        } else {
+            None
+        };
         if let Some(message) = project_config_warning(&config) {
             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 history_cell::StartupWarningsCell::new(vec![message]),
@@ -1430,6 +1446,8 @@ See the Codex keymap documentation for supported actions and examples."
             passive_link_drag: None,
             sidebar_press: None,
             dynamic_tool_status_updates,
+            mcp_apps_browser,
+            parked_mcp_apps_browsers: HashMap::new(),
             pending_startup_thread_start,
             pending_server_version_notice: if pending_startup_thread_start {
                 initial_server_version_notice
@@ -1696,6 +1714,28 @@ See the Codex keymap documentation for supported actions and examples."
         )));
         let mut displayed_notice = None;
 
+        let control_enabled =
+            cfg!(unix) && std::env::var("CODEX_TUI_CONTROL").as_deref() == Ok("1");
+        #[cfg(unix)]
+        let mut local_control = if control_enabled {
+            match crate::local_control::LocalControl::start(
+                &app.config.codex_home,
+                std::env::var("TERM_PROGRAM").unwrap_or_default(),
+            ) {
+                Ok(control) => Some(control),
+                Err(error) => {
+                    tracing::warn!("local TUI control unavailable: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        let mut local_settings_update: Option<super::local_control::LocalSettingsUpdate> = None;
+        let mut control_tick =
+            tokio::time::interval(std::time::Duration::from_millis(/*millis*/ 100));
+        control_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
@@ -1868,6 +1908,13 @@ See the Codex keymap documentation for supported actions and examples."
                     Box::pin(app.finish_managed_worktree(*created)).await;
                     continue;
                 }
+                #[cfg(unix)]
+                if let Some(control) = local_control.as_mut() {
+                    control.publish_for_backend(app.local_control_snapshot(tui), displayed_owner);
+                    if control.pending.is_none() {
+                        local_settings_update = None;
+                    }
+                }
                 if app.reconnect.offline && !app.reconnect.failed && reconnect.is_none() {
                     let presentation = app.reconnect.presentation;
                     let wait_for_drain =
@@ -2008,6 +2055,47 @@ See the Codex keymap documentation for supported actions and examples."
                     Some(()) = async {
                         tui.terminal_resume.as_mut()?.check_save().await
                     } => AppRunControl::Continue,
+                    _ = control_tick.tick(), if control_enabled => { AppRunControl::Continue }
+                    _request = async {
+                        #[cfg(unix)]
+                        {
+                            if let Some(control) = local_control.as_mut() { return control.commands.recv().await }
+                            std::future::pending::<Option<crate::local_control::SettingsRequest>>().await
+                        }
+                        #[cfg(not(unix))]
+                        std::future::pending::<()>().await
+                    } => {
+                        #[cfg(unix)]
+                        match (_request, local_control.as_mut()) {
+                            (Some(request), Some(control)) => {
+                                local_settings_update = app.apply_local_settings(tui, backends.session_at_mut(displayed_session), control, request);
+                            }
+                            // A closed listener would otherwise make this arm ready on every poll.
+                            (None, Some(_)) => {
+                                tracing::warn!("local TUI control stopped");
+                                local_control = None;
+                                local_settings_update = None;
+                            }
+                            (_, None) => (),
+                        }
+                        AppRunControl::Continue
+                    }
+                    _result = async {
+                        #[cfg(unix)]
+                        {
+                            if let Some(update) = local_settings_update.as_mut() { return update.as_mut().await }
+                            std::future::pending().await
+                        }
+                        #[cfg(not(unix))]
+                        std::future::pending::<()>().await
+                    } => {
+                        #[cfg(unix)]
+                        if let Some(control) = local_control.as_mut() {
+                            local_settings_update = None;
+                            App::finish_local_settings_update(backends.session_at_mut(displayed_session), control, _result);
+                        }
+                        AppRunControl::Continue
+                    }
                     result = async {
                         match app.daemon_restart.as_mut() {
                             Some(task) => task.await,
@@ -2252,6 +2340,9 @@ See the Codex keymap documentation for supported actions and examples."
                                     app.cancel_dynamic_tools_for_backend(owner);
                                     app.cancel_agents_overview_refresh(owner);
                                 }
+                                #[cfg(unix)]
+                                if owner == displayed_owner
+                                    && let Some(control) = local_control.as_mut() { control.observe(&event.event); }
                                 if let Some(slot) = backends.slot(owner) {
                                     match event {
                                         crate::app_server_session::AppServerSessionEvent { event: codex_app_server_client::AppServerEvent::ServerRequest(request), .. }

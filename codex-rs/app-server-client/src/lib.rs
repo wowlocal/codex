@@ -42,6 +42,7 @@ pub use cloud_backend::CloudRecoverySignInChanged;
 mod server_request;
 pub use server_request::AppServerReplyHandle;
 
+use std::collections::HashMap;
 use std::io::Error as IoError;
 use std::io::ErrorKind;
 use std::io::Result as IoResult;
@@ -171,12 +172,19 @@ pub struct InProcessClientStartArgs {
 impl InProcessClientStartArgs {
     /// Builds initialize params from caller-provided metadata.
     pub fn initialize_params(&self) -> InitializeParams {
+        self.initialize_params_with_client_extensions(&HashMap::new())
+    }
+
+    fn initialize_params_with_client_extensions(
+        &self,
+        client_extensions: &HashMap<String, serde_json::Value>,
+    ) -> InitializeParams {
         let capabilities = InitializeCapabilities {
             required_human_approval: self.required_human_approval,
             explicit_gateway_oauth: false,
             experimental_api: self.experimental_api,
             request_attestation: false,
-            extensions: None,
+            extensions: (!client_extensions.is_empty()).then(|| client_extensions.clone()),
             opt_out_notification_methods: if self.opt_out_notification_methods.is_empty() {
                 None
             } else {
@@ -195,8 +203,11 @@ impl InProcessClientStartArgs {
         }
     }
 
-    fn into_runtime_start_args(self) -> InProcessStartArgs {
-        let initialize = self.initialize_params();
+    fn into_runtime_start_args(
+        self,
+        client_extensions: &HashMap<String, serde_json::Value>,
+    ) -> InProcessStartArgs {
+        let initialize = self.initialize_params_with_client_extensions(client_extensions);
         InProcessStartArgs {
             arg0_paths: self.arg0_paths,
             config: self.config,
@@ -300,7 +311,15 @@ impl InProcessAppServerClient {
     /// The returned client is ready for requests and ordered event consumption.
     /// Request queues remain bounded without blocking on unread notifications.
     pub async fn start(args: InProcessClientStartArgs) -> IoResult<Self> {
-        Self::start_inner(args, /*storage*/ None).await
+        Self::start_with_client_extensions(args, HashMap::new()).await
+    }
+
+    /// Starts the in-process runtime while advertising app-server client extensions.
+    pub async fn start_with_client_extensions(
+        args: InProcessClientStartArgs,
+        client_extensions: HashMap<String, serde_json::Value>,
+    ) -> IoResult<Self> {
+        Self::start_inner(args, /*storage*/ None, client_extensions).await
     }
 
     /// Start an embedded connection with storage managed by app-server.
@@ -308,12 +327,22 @@ impl InProcessAppServerClient {
         args: InProcessClientStartArgs,
         storage: &mut EmbeddedStorage,
     ) -> IoResult<Self> {
-        Self::start_inner(args, Some(storage)).await
+        Self::start_with_local_storage_and_client_extensions(args, storage, HashMap::new()).await
+    }
+
+    /// Use app-server storage while negotiating the client's MCP extensions.
+    pub async fn start_with_local_storage_and_client_extensions(
+        args: InProcessClientStartArgs,
+        storage: &mut EmbeddedStorage,
+        client_extensions: HashMap<String, serde_json::Value>,
+    ) -> IoResult<Self> {
+        Self::start_inner(args, Some(storage), client_extensions).await
     }
 
     async fn start_inner(
         args: InProcessClientStartArgs,
         storage: Option<&mut EmbeddedStorage>,
+        client_extensions: HashMap<String, serde_json::Value>,
     ) -> IoResult<Self> {
         let prefer_search_mcp = args.experimental_api
             && matches!(
@@ -322,7 +351,7 @@ impl InProcessAppServerClient {
             )
             && args.config.features.enabled(Feature::PreferSearchMcp);
         let channel_capacity = args.channel_capacity.max(1);
-        let args = args.into_runtime_start_args();
+        let args = args.into_runtime_start_args(&client_extensions);
         let mut handle = match storage {
             Some(storage) => Box::pin(storage.start(args)).await?,
             None => codex_app_server::in_process::start(args).await?,
@@ -1234,10 +1263,29 @@ mod tests {
         args.mcp_server_openai_form_elicitation = true;
 
         assert!(
-            args.initialize_params()
+            args.initialize_params_with_client_extensions(&HashMap::new())
                 .capabilities
                 .expect("initialize capabilities")
                 .mcp_server_openai_form_elicitation
+        );
+    }
+
+    #[test]
+    fn remote_initialize_params_forward_client_extensions() {
+        let args = test_remote_connect_args("ws://localhost/rpc".to_string());
+        let settings = serde_json::json!({"mimeTypes": ["text/html;profile=mcp-app"]});
+        let client_extensions =
+            HashMap::from([("io.modelcontextprotocol/ui".to_string(), settings.clone())]);
+
+        assert_eq!(
+            args.initialize_params_with_client_extensions(&client_extensions)
+                .capabilities
+                .expect("initialize capabilities")
+                .extensions,
+            Some(HashMap::from([(
+                "io.modelcontextprotocol/ui".to_string(),
+                settings,
+            )]))
         );
     }
 
@@ -2214,7 +2262,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_start_args_forward_environment_manager_and_openai_form_capability() {
+    async fn runtime_start_args_forward_environment_manager_and_client_capabilities() {
         let config = Arc::new(build_test_config().await);
         let environment_manager = Arc::new(
             EnvironmentManager::create_for_tests(
@@ -2230,6 +2278,10 @@ mod tests {
             .await,
         );
 
+        let client_extensions = HashMap::from([(
+            "io.modelcontextprotocol/ui".to_string(),
+            serde_json::json!({"mimeTypes": ["text/html;profile=mcp-app"]}),
+        )]);
         let runtime_args = InProcessClientStartArgs {
             required_human_approval: false,
             arg0_paths: Arg0DispatchPaths::default(),
@@ -2253,16 +2305,15 @@ mod tests {
             opt_out_notification_methods: Vec::new(),
             channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
         }
-        .into_runtime_start_args();
+        .into_runtime_start_args(&client_extensions);
 
         assert_eq!(runtime_args.config, config);
-        assert!(
-            runtime_args
-                .initialize
-                .capabilities
-                .expect("initialize capabilities")
-                .mcp_server_openai_form_elicitation
-        );
+        let capabilities = runtime_args
+            .initialize
+            .capabilities
+            .expect("initialize capabilities");
+        assert!(capabilities.mcp_server_openai_form_elicitation);
+        assert_eq!(capabilities.extensions, Some(client_extensions),);
         assert!(Arc::ptr_eq(
             &runtime_args.environment_manager,
             &environment_manager

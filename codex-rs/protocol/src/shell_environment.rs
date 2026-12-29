@@ -73,6 +73,20 @@ pub fn scrub_non_inheritable_env_vars(command: &mut std::process::Command) {
 
 /// Construct a shell environment from the supplied process environment and
 /// shell-environment policy.
+/// Fork: sends a command's network through Codex's loopback proxy, tagged with the thread in
+/// `CODEX_THREAD_ID`. Call again whenever the thread variable is set after the environment
+/// was built.
+pub fn apply_command_proxy_env(env: &mut HashMap<String, String>) {
+    let thread_id = env.get(CODEX_THREAD_ID_ENV_VAR).cloned();
+    let proxy_env = codex_required_proxy::command_proxy_env(thread_id.as_deref());
+    if !proxy_env.is_empty() {
+        env.retain(|key, _| !codex_required_proxy::is_command_proxy_env_key(key));
+    }
+    for (key, value) in proxy_env {
+        env.insert(key, value);
+    }
+}
+
 pub fn create_env(
     policy: &ShellEnvironmentPolicy,
     thread_id: Option<&str>,
@@ -173,6 +187,8 @@ where
     if let Some(thread_id) = thread_id {
         env_map.insert(CODEX_THREAD_ID_ENV_VAR.to_string(), thread_id.to_string());
     }
+
+    apply_command_proxy_env(&mut env_map);
 
     // Restricted launch context cannot be restored through user-provided shell
     // environment overrides.

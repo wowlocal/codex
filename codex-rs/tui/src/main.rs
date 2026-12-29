@@ -25,6 +25,7 @@ fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
         let top_cli = TopCli::parse();
+        codex_required_proxy::require_local_helper_proxy()?;
         let mut inner = top_cli.inner;
         inner.shared.override_usage =
             codex_utils_cli::OverrideUsage::capture(&top_cli.config_overrides)

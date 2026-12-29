@@ -2418,6 +2418,7 @@ impl App {
 
     pub(super) fn handle_thread_event_replay(&mut self, event: ThreadBufferedEvent) {
         self.threads.turn_tips.dismiss();
+        let mcp_app_link = self.mcp_app_link_for_thread_event(&event);
         match event {
             ThreadBufferedEvent::Notification(notification) => self
                 .chat_widget
@@ -2444,6 +2445,21 @@ impl App {
                 self.handle_feedback_thread_event(event);
             }
         }
+        if let Some(link) = mcp_app_link {
+            self.chat_widget.add_to_history(link.history_cell());
+        }
+    }
+
+    pub(super) fn mcp_app_link_for_thread_event(
+        &self,
+        event: &ThreadBufferedEvent,
+    ) -> Option<crate::mcp_apps::McpAppViewLink> {
+        let ThreadBufferedEvent::Notification(notification) = event else {
+            return None;
+        };
+        self.mcp_apps_browser
+            .as_ref()?
+            .register_notification(notification)
     }
 
     pub(super) async fn handle_active_thread_event(
@@ -2452,6 +2468,7 @@ impl App {
         app_server: &mut AppServerSession,
         event: ThreadBufferedEvent,
     ) -> Result<()> {
+        let mcp_app_link = self.mcp_app_link_for_thread_event(&event);
         // Capture this before any potential thread switch: we only want to clear
         // the exit marker when the currently active thread acknowledges shutdown.
         let pending_shutdown_exit_completed = matches!(
@@ -2513,6 +2530,9 @@ impl App {
         let had_active_modal = self.chat_widget.has_active_modal();
         self.handle_thread_event_now_recovering_file_changes(event)
             .await;
+        if let Some(link) = mcp_app_link {
+            self.chat_widget.add_to_history(link.history_cell());
+        }
         if let Some(user_message) = automatic_title_user_message
             && let Some(thread_id) = self.active_thread_id()
         {

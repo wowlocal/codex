@@ -1133,7 +1133,7 @@ pub(crate) async fn connect_with_stable_fixture_login(
     }));
     let server = AppServerSession::new(
         crate::backend_id::BackendId::new(),
-        crate::connect_remote_app_server(endpoint).await?,
+        crate::connect_remote_app_server(endpoint, Default::default()).await?,
         mode,
     );
     Ok((server, rpc))

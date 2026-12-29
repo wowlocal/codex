@@ -233,6 +233,8 @@ pub(crate) async fn make_test_app() -> Box<App> {
         passive_link_drag: None,
         sidebar_press: None,
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
+        mcp_apps_browser: None,
+        parked_mcp_apps_browsers: HashMap::new(),
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
         pending_open_resume_picker: false,

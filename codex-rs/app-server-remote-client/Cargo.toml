@@ -14,9 +14,11 @@ workspace = true
 
 [dependencies]
 codex-app-server-protocol = { workspace = true }
+codex-http-client = { workspace = true }
 codex-uds = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-rustls-provider = { workspace = true }
+codex-websocket-client = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -28,5 +30,6 @@ url = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+codex-required-proxy = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

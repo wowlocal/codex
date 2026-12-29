@@ -87,7 +87,7 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
         });
         let mut session = AppServerSession::new(
             crate::backend_id::BackendId::new(),
-            crate::connect_remote_app_server(endpoint).await?,
+            crate::connect_remote_app_server(endpoint, Default::default()).await?,
             if launch_provider.is_some() {
                 ThreadParamsMode::Embedded
             } else {

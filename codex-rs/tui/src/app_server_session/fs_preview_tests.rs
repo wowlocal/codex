@@ -125,7 +125,7 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     });
     let session = AppServerSession::new(
         BackendId::new(),
-        crate::connect_remote_app_server(endpoint).await?,
+        crate::connect_remote_app_server(endpoint, Default::default()).await?,
         ThreadParamsMode::Remote,
     );
     let path = AppServerPath::from_app_server("notes.md");

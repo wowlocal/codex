@@ -272,7 +272,7 @@ async fn verified_daemon_session(
         },
         allow_embedded_fallback: false,
     };
-    let client = crate::app_server_connection::connect(&target)
+    let client = crate::app_server_connection::connect(&target, Default::default())
         .await
         .map_err(|err| {
             format!("Could not connect to the verified local background server: {err}")

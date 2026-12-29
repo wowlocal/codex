@@ -757,7 +757,7 @@ pub struct Tui {
     // True when an overlay or the owned transcript uses the alternate screen.
     alt_screen_active: Arc<AtomicBool>,
     // True when terminal/tab is focused; updated internally from crossterm events
-    terminal_focused: Arc<AtomicBool>,
+    pub(crate) terminal_focused: Arc<AtomicBool>,
     enhanced_keys_supported: bool,
     // The current screen's keyboard stack entry can opt into standalone modifier events.
     shortcut_guide_reports_modifier_keys: bool,
