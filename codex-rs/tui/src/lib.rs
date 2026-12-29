@@ -357,7 +357,13 @@ async fn start_embedded_app_server(
         feedback,
         environment_manager,
         embedded_network_policy,
-        move |args| InProcessAppServerClient::start_with_local_storage_and_client_extensions(args, storage, client_extensions),
+        move |args| {
+            InProcessAppServerClient::start_with_local_storage_and_client_extensions(
+                args,
+                storage,
+                client_extensions,
+            )
+        },
     ))
     .await
 }
@@ -450,7 +456,8 @@ impl AppServerTarget {
     }
 
     async fn connect_session(&self, config: &Config) -> color_eyre::Result<AppServerClient> {
-        let mut client = app_server_connection::connect(self, mcp_apps_client_extensions(config)).await?;
+        let mut client =
+            app_server_connection::connect(self, mcp_apps_client_extensions(config)).await?;
         if matches!(self, Self::LocalDaemon { .. })
             && config.features.enabled(Feature::PreferSearchMcp)
             && let AppServerClient::Remote(daemon) = &mut client

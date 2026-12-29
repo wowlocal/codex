@@ -182,25 +182,27 @@ async fn print_status(store: &ProxyStore, startup: &StartupProxyConfig) -> anyho
     if through_agent {
         println!("Upstream proxy: configured (macOS login agent)");
         println!("Codex home: {home}");
-        let direct = codex_required_proxy::IMPLICIT_DIRECT.iter().copied()
+        let direct = codex_required_proxy::IMPLICIT_DIRECT
+            .iter()
+            .copied()
             .chain(startup.direct.iter().map(String::as_str))
             .collect::<Vec<_>>();
         println!("Direct: {}", direct.join(", "));
     } else {
         match store.load() {
-        Ok(Some(url)) => match RequiredProxy::new(&url, &startup.direct) {
-            Ok(proxy) => {
-                println!(
-                    "Upstream proxy: {} (system credential store)",
-                    proxy.redacted()
-                );
-                println!("Codex home: {home}");
-                println!("Direct: {}", proxy.no_proxy().replace(',', ", "));
-            }
-            Err(error) => println!("The stored upstream proxy for {home} is unusable: {error}"),
-        },
-        Ok(None) => println!("No upstream proxy is stored for {home}."),
-        Err(error) => println!("Cannot read the system credential store: {error}"),
+            Ok(Some(url)) => match RequiredProxy::new(&url, &startup.direct) {
+                Ok(proxy) => {
+                    println!(
+                        "Upstream proxy: {} (system credential store)",
+                        proxy.redacted()
+                    );
+                    println!("Codex home: {home}");
+                    println!("Direct: {}", proxy.no_proxy().replace(',', ", "));
+                }
+                Err(error) => println!("The stored upstream proxy for {home} is unusable: {error}"),
+            },
+            Ok(None) => println!("No upstream proxy is stored for {home}."),
+            Err(error) => println!("Cannot read the system credential store: {error}"),
         }
     }
     let kill_switch = match Enforcement::from_env() {

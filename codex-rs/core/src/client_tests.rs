@@ -186,7 +186,8 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
             }
             let output = child.output().await.unwrap();
             assert!(
-                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
                 "{scenario}: {output:?}"
             );
         }
@@ -216,7 +217,11 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     let routed = fixed.clone().with_network_policy(policy.clone());
 
     // A fixed client must be replaced. A routed client resolves each send.
-    let after_switch = if scenario == "system" { "proxy" } else { "direct" };
+    let after_switch = if scenario == "system" {
+        "proxy"
+    } else {
+        "direct"
+    };
     for factory in [fixed, routed] {
         setup.http_client_factory = factory;
         for (route, expected) in [(None, "direct"), (Some(proxy.uri()), after_switch)] {

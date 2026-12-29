@@ -121,12 +121,16 @@ pub async fn serve_login_agent(startup: &StartupProxyConfig) -> anyhow::Result<(
     let store = ProxyStore::for_codex_home()?;
     let home = store.codex_home().to_owned();
     let path = home.join("config.toml");
-    anyhow::ensure!(startup.path == path, "The login agent uses CODEX_HOME/config.toml");
+    anyhow::ensure!(
+        startup.path == path,
+        "The login agent uses CODEX_HOME/config.toml"
+    );
     codex_command_proxy::login_agent::serve(&home, move || {
         let proxy = reload(&store, &path).ok()?;
         let reloader = watch(store.clone(), path.clone());
         Some(codex_required_proxy::LiveProxy::new(proxy, Some(reloader)))
-    }).await?;
+    })
+    .await?;
     Ok(())
 }
 
@@ -214,7 +218,9 @@ pub async fn install(startup: &StartupProxyConfig) -> anyhow::Result<()> {
 
 fn watch(store: ProxyStore, config_path: PathBuf) -> Reloader {
     let watched = vec![store.revision_path(), config_path.clone()];
-    Reloader::new(watched, RELOAD_INTERVAL, move || reload(&store, &config_path))
+    Reloader::new(watched, RELOAD_INTERVAL, move || {
+        reload(&store, &config_path)
+    })
 }
 
 fn reload(store: &ProxyStore, config_path: &Path) -> Result<RequiredProxy, String> {

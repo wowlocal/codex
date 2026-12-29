@@ -407,7 +407,11 @@ fn html_report_label_offers_the_same_target_to_the_terminal_and_to_modified_clic
     use codex_utils_path_uri::PathUri;
 
     crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
-    let root = if cfg!(windows) { "file:///C:" } else { "file://" };
+    let root = if cfg!(windows) {
+        "file:///C:"
+    } else {
+        "file://"
+    };
     let cwd = PathUri::parse(&format!("{root}/project")).unwrap();
     let (mut view, cells) = transcript("[Report](./My%20Report.html)", /*width*/ 32);
     view.document_links = true;
@@ -430,7 +434,10 @@ fn html_report_label_offers_the_same_target_to_the_terminal_and_to_modified_clic
             panic!("a forwarded modified click should open the report");
         };
         assert_eq!(
-            (link.path.as_str(), transcript_action(&link, /*image_preview*/ false)),
+            (
+                link.path.as_str(),
+                transcript_action(&link, /*image_preview*/ false)
+            ),
             ("./My Report.html", Some(Action::OpenBrowser))
         );
         assert!(view.selection.is_none());

@@ -52,7 +52,8 @@ async fn connect(home: &Path) -> io::Result<UnixStream> {
             return Err(io::Error::other("login agent has no usable upstream proxy"));
         }
         Ok(control)
-    }).await?
+    })
+    .await?
 }
 
 async fn session(home: &Path) -> io::Result<Option<(PathBuf, UnixStream)>> {
@@ -62,7 +63,12 @@ async fn session(home: &Path) -> io::Result<Option<(PathBuf, UnixStream)>> {
     let home = fs::canonicalize(home)?;
     let control = match connect(&home).await {
         Ok(stream) => stream,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             return Ok(None);
         }
         Err(e) => return Err(e),
@@ -115,7 +121,9 @@ pub async fn serve(
     load: impl Fn() -> Option<LiveProxy> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let home = fs::canonicalize(home)?;
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(home.join(DIRECTORY))
+    if let Err(e) = fs::DirBuilder::new()
+        .mode(0o700)
+        .create(home.join(DIRECTORY))
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(e);

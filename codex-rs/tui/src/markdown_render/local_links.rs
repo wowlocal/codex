@@ -123,7 +123,10 @@ pub(super) fn local_image_path(
 pub(super) fn unwrap_local_target(destination: &str) -> &str {
     let mut candidate = destination;
     for (open, close) in [('`', '`'), ('<', '>')] {
-        if let Some(inner) = candidate.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
+        if let Some(inner) = candidate
+            .strip_prefix(open)
+            .and_then(|s| s.strip_suffix(close))
+        {
             candidate = inner.trim();
         }
     }

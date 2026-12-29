@@ -104,7 +104,11 @@ async fn login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process()
     if let Some(home) = std::env::var_os(CHILD_HOME) {
         let address = login_agent::attach(Path::new(&home)).await?.unwrap();
         let request = "GET http://example.invalid/child HTTP/1.1\r\nHost: example.invalid\r\n\r\n";
-        assert!(exchange(address, request.into()).await.ends_with("\r\n\r\nupstream"));
+        assert!(
+            exchange(address, request.into())
+                .await
+                .ends_with("\r\n\r\nupstream")
+        );
         return Ok(());
     }
 
@@ -118,7 +122,11 @@ async fn login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process()
         Some(LiveProxy::new(proxy, /*reloader*/ None))
     });
     let mut child = std::process::Command::new(std::env::current_exe()?);
-    child.args(["--exact", "tests::login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process"])
+    child
+        .args([
+            "--exact",
+            "tests::login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process",
+        ])
         .env(CHILD_HOME, home.path());
     tokio::select! {
         biased;
@@ -136,8 +144,10 @@ async fn login_agent_recovers_a_stale_socket_and_serves_a_separate_cli_process()
     }
     assert_eq!(
         seen.lock().unwrap().as_slice(),
-        ["GET http://example.invalid/child HTTP/1.1\r\nHost: example.invalid\r\n\
-          Connection: close\r\nProxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n\r\n"]
+        [
+            "GET http://example.invalid/child HTTP/1.1\r\nHost: example.invalid\r\n\
+          Connection: close\r\nProxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n\r\n"
+        ]
     );
     Ok(())
 }
@@ -188,7 +198,11 @@ async fn login_agent_forwards_streams_and_isolates_route_changes_between_clients
     }
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert!(requests.iter().all(|head| head.contains("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=")));
+    assert!(
+        requests
+            .iter()
+            .all(|head| head.contains("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ="))
+    );
 }
 
 #[tokio::test]

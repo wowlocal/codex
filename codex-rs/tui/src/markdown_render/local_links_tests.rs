@@ -13,11 +13,18 @@ fn formatted_destinations_keep_file_locations_and_respect_uri_boundaries() {
         sidebar_file_link("`<./My%20Report.html#L12>`"),
         Some(FileLink {
             path: "./My Report.html".into(),
-            location: Some(SourceLocation::single(/*line*/ 12, /*column*/ None)),
+            location: Some(SourceLocation::single(
+                /*line*/ 12, /*column*/ None
+            )),
         })
     );
     assert_eq!(sidebar_file_link("`file://other-host/report.html`"), None);
-    for path in ["`https://example.org/a`", "`./no-end", "./%60name%60.html", "`literal`"] {
+    for path in [
+        "`https://example.org/a`",
+        "`./no-end",
+        "./%60name%60.html",
+        "`literal`",
+    ] {
         assert_eq!(unwrap_local_target(path), path);
     }
 }

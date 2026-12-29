@@ -36,7 +36,8 @@ pub(super) async fn verified(stream: UnixStream) -> io::Result<UnixStream> {
     tokio::task::spawn_blocking(move || {
         verify(&stream)?;
         Ok(stream)
-    }).await?
+    })
+    .await?
 }
 
 fn verify(stream: &UnixStream) -> io::Result<()> {
@@ -76,16 +77,20 @@ fn verify(stream: &UnixStream) -> io::Result<()> {
                and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
                and certificate leaf[subject.OU] = "{team}"
                and (identifier "codex" or identifier "codex-app-server")"#
-        ).parse().map_err(io::Error::other)?;
-        own.check_validity(Flags::NO_NETWORK_ACCESS, &requirement).map_err(io::Error::other)?;
-        return peer.check_validity(Flags::NO_NETWORK_ACCESS, &requirement).map_err(io::Error::other);
+        )
+        .parse()
+        .map_err(io::Error::other)?;
+        own.check_validity(Flags::NO_NETWORK_ACCESS, &requirement)
+            .map_err(io::Error::other)?;
+        return peer
+            .check_validity(Flags::NO_NETWORK_ACCESS, &requirement)
+            .map_err(io::Error::other);
     }
     let mut raw = std::ptr::null_mut();
     // SAFETY: Security accepts dynamic SecCode objects for static queries.
     // The Copy rule transfers one retained reference on success.
-    let status = unsafe {
-        SecCodeCopyDesignatedRequirement(own.as_CFTypeRef(), flags.bits(), &mut raw)
-    };
+    let status =
+        unsafe { SecCodeCopyDesignatedRequirement(own.as_CFTypeRef(), flags.bits(), &mut raw) };
     if status != 0 || raw.is_null() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -112,7 +117,10 @@ fn signing_team(code: &SecCode) -> io::Result<Option<String>> {
     let Some(value) = info.find(key) else {
         return Ok(None);
     };
-    let team = value.downcast::<CFString>().ok_or(io::ErrorKind::InvalidData)?.to_string();
+    let team = value
+        .downcast::<CFString>()
+        .ok_or(io::ErrorKind::InvalidData)?
+        .to_string();
     if team.is_empty() || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(io::ErrorKind::InvalidData.into());
     }

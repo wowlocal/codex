@@ -53,7 +53,9 @@ pub unsafe fn apply() -> anyhow::Result<StartupProxyConfig> {
     // Codex re-executes itself as the fs sandbox helper, which only performs sandboxed file
     // operations: it starts no network client or program, and cannot read this file.
     if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new(codex_exec_server::CODEX_FS_HELPER_ARG1))
+        == Some(std::ffi::OsStr::new(
+            codex_exec_server::CODEX_FS_HELPER_ARG1,
+        ))
     {
         return Ok(StartupProxyConfig::default());
     }
